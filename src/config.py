@@ -75,6 +75,9 @@ class AppConfig:
     interval_jitter_percent: int = 25
     files_per_turn: int = 1
     max_downloads_per_session: int = 0  # 0 = ilimitado
+    auto_check_enabled: bool = False
+    auto_check_interval_minutes: int = 30
+    minimize_to_tray: bool = True
 
     # Calibre
     calibre_library_path: str = ""
@@ -147,6 +150,8 @@ class AppConfig:
             errors.append("Arquivos por turno deve ser ao menos 1.")
         if self.max_downloads_per_session < 0:
             errors.append("Limite por sessão não pode ser negativo (use 0 para ilimitado).")
+        if self.auto_check_interval_minutes < 1:
+            errors.append("Intervalo de verificação automática deve ser ao menos 1 minuto.")
         return errors
 
 
@@ -283,6 +288,15 @@ class ConfigRepository:
             max_downloads_per_session=parser.getint(
                 "scheduler", "max_downloads_per_session", fallback=0
             ),
+            auto_check_enabled=parser.getboolean(
+                "scheduler", "auto_check_enabled", fallback=False
+            ),
+            auto_check_interval_minutes=parser.getint(
+                "scheduler", "auto_check_interval_minutes", fallback=30
+            ),
+            minimize_to_tray=parser.getboolean(
+                "scheduler", "minimize_to_tray", fallback=True
+            ),
             calibre_library_path=parser.get(
                 "calibre", "library_path", fallback=""
             ).strip(),
@@ -314,6 +328,11 @@ class ConfigRepository:
             ),
             "files_per_turn": str(max(1, config.files_per_turn)),
             "max_downloads_per_session": str(max(0, config.max_downloads_per_session)),
+            "auto_check_enabled": "true" if config.auto_check_enabled else "false",
+            "auto_check_interval_minutes": str(
+                max(1, config.auto_check_interval_minutes)
+            ),
+            "minimize_to_tray": "true" if config.minimize_to_tray else "false",
         }
         parser["calibre"] = {
             "calibredb_path": config.calibredb_path.strip() or "calibredb",

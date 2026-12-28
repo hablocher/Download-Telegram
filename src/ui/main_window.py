@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 from typing import List, Optional
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QApplication,
@@ -51,6 +51,13 @@ class MainWindow(QMainWindow):
         self.config: AppConfig = config_repo.load()
         self._active_worker = None
         self._active_owner: Optional[str] = None  # "download" | "scan"
+        self._force_quit = False
+        self._tray_notified_once = False
+        self._tray: Optional[QSystemTrayIcon] = None
+        self._auto_check_action: Optional[QAction] = None
+
+        self._auto_check_timer = QTimer(self)
+        self._auto_check_timer.timeout.connect(self._on_auto_check_tick)
 
         self.setWindowTitle("Telegram → Calibre Downloader")
         self.resize(1100, 760)
@@ -60,6 +67,7 @@ class MainWindow(QMainWindow):
         self._setup_tray()
         self._reload_channels()
         self._refresh_history()
+        self._apply_auto_check_timer()
         self.append_log("Aplicação inicializada. Configurações carregadas com sucesso.")
 
     def _build_ui(self) -> None:
@@ -167,20 +175,33 @@ class MainWindow(QMainWindow):
         )
 
     def _setup_tray(self) -> None:
-        self._tray: Optional[QSystemTrayIcon] = None
+        self._tray = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown)
         tray = QSystemTrayIcon(icon, self)
-        tray.setToolTip("Telegram → Calibre Downloader")
         menu = QMenu(self)
+
         show_action = QAction("Mostrar janela", self)
         show_action.triggered.connect(self._restore_from_tray)
-        quit_action = QAction("Sair", self)
-        quit_action.triggered.connect(self.close)
         menu.addAction(show_action)
+
+        check_now_action = QAction("Verificar canais agora", self)
+        check_now_action.triggered.connect(self._trigger_background_check)
+        menu.addAction(check_now_action)
+
+        auto_action = QAction("Verificação automática", self)
+        auto_action.setCheckable(True)
+        auto_action.setChecked(self.config.auto_check_enabled)
+        auto_action.toggled.connect(self._on_tray_auto_check_toggled)
+        menu.addAction(auto_action)
+        self._auto_check_action = auto_action
+
         menu.addSeparator()
+        quit_action = QAction("Sair", self)
+        quit_action.triggered.connect(self._quit_app)
         menu.addAction(quit_action)
+
         tray.setContextMenu(menu)
         tray.activated.connect(
             lambda reason: self._restore_from_tray()
@@ -189,10 +210,99 @@ class MainWindow(QMainWindow):
         )
         tray.show()
         self._tray = tray
+        self._update_tray_tooltip()
+
+    def _update_tray_tooltip(self) -> None:
+        if self._tray is None:
+            return
+        if self.config.auto_check_enabled:
+            self._tray.setToolTip(
+                f"Telegram → Calibre Downloader (Auto: {self.config.auto_check_interval_minutes} min)"
+            )
+        else:
+            self._tray.setToolTip("Telegram → Calibre Downloader (Auto: desativada)")
+
+    def _apply_auto_check_timer(self) -> None:
+        if self._auto_check_action is not None:
+            self._auto_check_action.blockSignals(True)
+            self._auto_check_action.setChecked(self.config.auto_check_enabled)
+            self._auto_check_action.blockSignals(False)
+        self._update_tray_tooltip()
+
+        if self.config.auto_check_enabled:
+            interval_ms = max(1, self.config.auto_check_interval_minutes) * 60 * 1000
+            self._auto_check_timer.start(interval_ms)
+            self.append_log(
+                f"[AUTO] Verificação automática ATIVA a cada "
+                f"{self.config.auto_check_interval_minutes} minuto(s)."
+            )
+        else:
+            if self._auto_check_timer.isActive():
+                self.append_log("[AUTO] Verificação automática DESATIVADA.")
+            self._auto_check_timer.stop()
+
+    def _on_tray_auto_check_toggled(self, checked: bool) -> None:
+        self.config.auto_check_enabled = bool(checked)
+        self.settings_tab.auto_check_check.setChecked(bool(checked))
+        try:
+            self.config_repo.save(self.config)
+        except Exception as exc:
+            self.append_log(f"[AUTO] Aviso ao salvar config.ini: {exc}")
+        self._apply_auto_check_timer()
+
+    def _on_auto_check_tick(self) -> None:
+        if not self.config.auto_check_enabled:
+            return
+        self._trigger_background_check(from_timer=True)
+
+    def _trigger_background_check(self, from_timer: bool = False) -> None:
+        if self._active_worker is not None:
+            if from_timer:
+                self.append_log(
+                    "[AUTO] Verificação agendada pulada — já existe uma operação em andamento."
+                )
+            return
+        if not self._validate_current_config():
+            return
+        state = self._make_state_repo()
+        enabled_channels = state.list_channels(only_enabled=True)
+        if not enabled_channels:
+            self.append_log("[AUTO] Nenhum canal ativo configurado.")
+            return
+        prefix = "[AUTO]" if from_timer else "[TRAY]"
+        self.append_log(
+            f"{prefix} Iniciando verificação Round-Robin de {len(enabled_channels)} canal(is)..."
+        )
+        self._launch_round_robin_worker(enabled_channels)
+
+    def _minimize_to_tray(self) -> None:
+        if self._tray is None:
+            return
+        self.hide()
+        if not self._tray_notified_once:
+            self._tray_notified_once = True
+            self._notify(
+                "Telegram → Calibre Downloader",
+                "Continuando em segundo plano na bandeja. Clique duplo para restaurar ou use o menu para sair.",
+            )
+
+    def _quit_app(self) -> None:
+        self._force_quit = True
+        self.close()
 
     def _restore_from_tray(self) -> None:
         self.showNormal()
         self.activateWindow()
+
+    def changeEvent(self, event) -> None:
+        if (
+            event.type() == QEvent.Type.WindowStateChange
+            and self.isMinimized()
+            and self.config.minimize_to_tray
+            and self._tray is not None
+        ):
+            QTimer.singleShot(0, self._minimize_to_tray)
+        super().changeEvent(event)
 
     def _notify(self, title: str, message: str) -> None:
         if self._tray is not None and QSystemTrayIcon.supportsMessages():
@@ -322,6 +432,11 @@ class MainWindow(QMainWindow):
         self.append_log(
             f"=== Iniciando download incremental ({len(selected_channels)} canal(is)) ==="
         )
+        self._launch_round_robin_worker(selected_channels)
+
+    def _launch_round_robin_worker(
+        self, selected_channels: List[ChannelConfig]
+    ) -> None:
         self.download_tab.reset_channel_statuses(selected_channels)
         worker = MultiChannelIncrementalWorker(
             self.config, channels=selected_channels, parent=self
@@ -495,6 +610,7 @@ class MainWindow(QMainWindow):
             self.config_repo.save(new_config)
             self.config = new_config
             self.download_tab.refresh_summary(new_config)
+            self._apply_auto_check_timer()
             self.append_log("Configurações salvas em config.ini com sucesso.")
             QMessageBox.information(
                 self, "Configurações", "Configurações salvas com sucesso!"
@@ -508,12 +624,23 @@ class MainWindow(QMainWindow):
             self.config = self.config_repo.load()
             self.settings_tab.set_config(self.config)
             self.download_tab.refresh_summary(self.config)
+            self._apply_auto_check_timer()
             self.append_log("Configurações recarregadas do disco.")
         except Exception as exc:
             self.append_log(f"[ERRO] Falha ao recarregar config.ini: {exc}")
             QMessageBox.critical(self, "Erro ao recarregar", str(exc))
 
     def closeEvent(self, event) -> None:
+        if (
+            not self._force_quit
+            and self.config.minimize_to_tray
+            and self._tray is not None
+        ):
+            event.ignore()
+            self._minimize_to_tray()
+            return
+
+        self._auto_check_timer.stop()
         worker = self._active_worker
         if worker is not None and worker.isRunning():
             reply = QMessageBox.question(

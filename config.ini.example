@@ -10,6 +10,9 @@ global_download_interval = 3
 interval_jitter_percent = 25
 files_per_turn = 1
 max_downloads_per_session = 0
+auto_check_enabled = false
+auto_check_interval_minutes = 30
+minimize_to_tray = true
 
 [calibre]
 calibredb_path = calibredb

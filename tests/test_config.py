@@ -13,7 +13,9 @@ def test_load_and_save_config_roundtrip(tmp_path):
         database_file="meu_controle.db",
         calibredb_path="calibredb",
         ebook_meta_path="ebook-meta",
-        calibre_log_file="dups.log",
+        auto_check_enabled=True,
+        auto_check_interval_minutes=15,
+        minimize_to_tray=False,
         base_dir=str(tmp_path),
     )
 
@@ -25,6 +27,9 @@ def test_load_and_save_config_roundtrip(tmp_path):
     assert loaded.database_file == "meu_controle.db"
     assert loaded.calibredb_path == "calibredb"
     assert loaded.ebook_meta_path == "ebook-meta"
+    assert loaded.auto_check_enabled is True
+    assert loaded.auto_check_interval_minutes == 15
+    assert loaded.minimize_to_tray is False
     assert loaded.validate() == []
 
     # Garante que config.ini contém apenas as seções globais mínimas
@@ -44,6 +49,7 @@ def test_validate_catches_invalid_fields():
         interval_jitter_percent=95,
         files_per_turn=0,
         max_downloads_per_session=-1,
+        auto_check_interval_minutes=0,
     )
     errors = cfg.validate()
-    assert len(errors) == 7
+    assert len(errors) == 8
