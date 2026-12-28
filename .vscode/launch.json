@@ -1,0 +1,23 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "GUI: app_gui.py",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/app_gui.py",
+            "console": "integratedTerminal",
+            "env": {
+                "TELEGRAM_API_ID": "",
+                "TELEGRAM_API_HASH": ""
+            }
+        },
+        {
+            "name": "CLI: download_arquivos_telegram.py",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/download_arquivos_telegram.py",
+            "console": "integratedTerminal"
+        }
+    ]
+}

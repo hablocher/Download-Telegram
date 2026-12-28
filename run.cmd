@@ -1,0 +1,2 @@
+call conda activate dev
+python download_arquivos_telegram.py

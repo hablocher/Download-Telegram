@@ -1,0 +1,22 @@
+# Credenciais e sessão Telegram (NUNCA versionar!)
+config.ini
+*.session
+*.session-journal
+
+# Banco de dados SQLite local
+*.db
+*.db-wal
+*.db-shm
+
+# Logs locais
+*.log
+*.jsonl
+
+# Python / pytest
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
