@@ -9,6 +9,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -110,6 +111,45 @@ class ChannelConfigDialog(QDialog):
         self._toggle_calibre_fields(self._channel.import_to_calibre)
 
         layout.addWidget(form_group)
+
+        # Filtros inteligentes e organização por subpasta
+        filters_group = QGroupBox("Filtros e Organização (opcional)")
+        filters_form = QFormLayout(filters_group)
+        filters_form.setSpacing(6)
+
+        self.include_kw_edit = QLineEdit(self._channel.include_keywords)
+        self.include_kw_edit.setPlaceholderText("Ex: 1080p, PT-BR (separadas por vírgula)")
+        filters_form.addRow("Incluir palavras-chave:", self.include_kw_edit)
+
+        self.exclude_kw_edit = QLineEdit(self._channel.exclude_keywords)
+        self.exclude_kw_edit.setPlaceholderText("Ex: CAM, trailer, amostra")
+        filters_form.addRow("Excluir palavras-chave:", self.exclude_kw_edit)
+
+        size_row = QHBoxLayout()
+        self.min_size_spin = QSpinBox()
+        self.min_size_spin.setRange(0, 100_000)
+        self.min_size_spin.setSuffix(" MB")
+        self.min_size_spin.setValue(max(0, self._channel.min_size_mb))
+        self.max_size_spin = QSpinBox()
+        self.max_size_spin.setRange(0, 100_000)
+        self.max_size_spin.setSuffix(" MB")
+        self.max_size_spin.setValue(max(0, self._channel.max_size_mb))
+        size_row.addWidget(QLabel("Mín:"))
+        size_row.addWidget(self.min_size_spin)
+        size_row.addWidget(QLabel("Máx (0 = ilim.):"))
+        size_row.addWidget(self.max_size_spin)
+        size_row.addStretch(1)
+        filters_form.addRow("Tamanho do arquivo:", size_row)
+
+        self.subfolder_combo = QComboBox()
+        self.subfolder_combo.addItem("Nenhuma (pasta direta)", "none")
+        self.subfolder_combo.addItem("Por extensão (ex: epub/, mp4/)", "extension")
+        self.subfolder_combo.addItem("Por mês (ex: 2026-12/)", "month")
+        sub_idx = self.subfolder_combo.findData(self._channel.subfolder_mode)
+        self.subfolder_combo.setCurrentIndex(sub_idx if sub_idx >= 0 else 0)
+        filters_form.addRow("Subpastas:", self.subfolder_combo)
+
+        layout.addWidget(filters_group)
 
         # Categorias de extensões
         ext_group = QGroupBox("Extensões permitidas deste canal")
@@ -237,6 +277,11 @@ class ChannelConfigDialog(QDialog):
             allowed_extensions=self._collect_extensions(),
             import_to_calibre=self.import_to_calibre_check.isChecked(),
             calibre_library_path=self.calibre_path_edit.text().strip(),
+            include_keywords=self.include_kw_edit.text().strip(),
+            exclude_keywords=self.exclude_kw_edit.text().strip(),
+            min_size_mb=self.min_size_spin.value(),
+            max_size_mb=self.max_size_spin.value(),
+            subfolder_mode=str(self.subfolder_combo.currentData() or "none"),
         )
 
 

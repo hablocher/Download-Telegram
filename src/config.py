@@ -78,6 +78,7 @@ class AppConfig:
     auto_check_enabled: bool = False
     auto_check_interval_minutes: int = 30
     minimize_to_tray: bool = True
+    check_on_startup: bool = False
 
     # Calibre
     calibre_library_path: str = ""
@@ -172,6 +173,11 @@ class ChannelConfig:
     )
     import_to_calibre: bool = True
     calibre_library_path: str = ""
+    include_keywords: str = ""
+    exclude_keywords: str = ""
+    min_size_mb: int = 0
+    max_size_mb: int = 0
+    subfolder_mode: str = "none"  # "none" | "extension" | "month"
 
     @property
     def allowed_extensions_set(self) -> Set[str]:
@@ -204,6 +210,10 @@ class ChannelConfig:
             interval_jitter_percent=base.interval_jitter_percent,
             files_per_turn=base.files_per_turn,
             max_downloads_per_session=base.max_downloads_per_session,
+            auto_check_enabled=base.auto_check_enabled,
+            auto_check_interval_minutes=base.auto_check_interval_minutes,
+            minimize_to_tray=base.minimize_to_tray,
+            check_on_startup=base.check_on_startup,
             calibre_library_path=(
                 self.calibre_library_path if self.import_to_calibre else ""
             ),
@@ -297,6 +307,9 @@ class ConfigRepository:
             minimize_to_tray=parser.getboolean(
                 "scheduler", "minimize_to_tray", fallback=True
             ),
+            check_on_startup=parser.getboolean(
+                "scheduler", "check_on_startup", fallback=False
+            ),
             calibre_library_path=parser.get(
                 "calibre", "library_path", fallback=""
             ).strip(),
@@ -333,6 +346,7 @@ class ConfigRepository:
                 max(1, config.auto_check_interval_minutes)
             ),
             "minimize_to_tray": "true" if config.minimize_to_tray else "false",
+            "check_on_startup": "true" if config.check_on_startup else "false",
         }
         parser["calibre"] = {
             "calibredb_path": config.calibredb_path.strip() or "calibredb",

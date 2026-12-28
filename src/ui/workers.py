@@ -24,9 +24,18 @@ class _BaseTelegramWorker(QThread):
         super().__init__(parent)
         self.config = config
         self.cancel_event = threading.Event()
+        self.pause_event = threading.Event()
         self._state_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._main_task: asyncio.Task | None = None
+
+    def set_paused(self, paused: bool) -> None:
+        if paused:
+            self.pause_event.set()
+            self.log_emitted.emit("[INFO] Pausando após o arquivo atual...")
+        else:
+            self.pause_event.clear()
+            self.log_emitted.emit("[INFO] Retomando execução...")
 
     def request_cancel(self) -> None:
         """Cancela a tarefa imediatamente (comportamento equivalente a Ctrl-C)."""
@@ -273,6 +282,7 @@ class MultiChannelIncrementalWorker(_BaseTelegramWorker):
                 service.download_channels_round_robin(
                     channels=self.channels,
                     cancel_event=self.cancel_event,
+                    pause_event=self.pause_event,
                 )
             )
             self.finished_summary.emit(summary)

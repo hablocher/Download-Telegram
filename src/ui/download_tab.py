@@ -48,6 +48,7 @@ class DownloadTab(QWidget):
     """Tela para disparar e acompanhar o download incremental do canal."""
 
     start_requested = pyqtSignal()
+    pause_toggled = pyqtSignal(bool)
     stop_requested = pyqtSignal()
 
     def __init__(self, config: AppConfig, parent=None) -> None:
@@ -114,7 +115,14 @@ class DownloadTab(QWidget):
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_requested.emit)
 
+        self.pause_btn = QPushButton("❚❚  Pausar")
+        self.pause_btn.setMinimumHeight(38)
+        self.pause_btn.setCheckable(True)
+        self.pause_btn.setEnabled(False)
+        self.pause_btn.toggled.connect(self._on_pause_toggled)
+
         ctrl_row.addWidget(self.start_btn)
+        ctrl_row.addWidget(self.pause_btn)
         ctrl_row.addWidget(self.stop_btn)
         ctrl_row.addStretch(1)
 
@@ -239,9 +247,19 @@ class DownloadTab(QWidget):
         self._config = config
         self._update_info_labels()
 
+    def _on_pause_toggled(self, checked: bool) -> None:
+        self.pause_btn.setText("▶  Retomar" if checked else "❚❚  Pausar")
+        self.pause_toggled.emit(bool(checked))
+
     def set_busy(self, busy: bool, is_active_tab_task: bool = False) -> None:
         self.start_btn.setEnabled(not busy)
         self.channel_combo.setEnabled(not busy)
+        self.pause_btn.setEnabled(busy and is_active_tab_task)
+        if not busy:
+            self.pause_btn.blockSignals(True)
+            self.pause_btn.setChecked(False)
+            self.pause_btn.setText("❚❚  Pausar")
+            self.pause_btn.blockSignals(False)
         self.stop_btn.setEnabled(busy and is_active_tab_task)
         if busy and is_active_tab_task:
             self.progress_bar.setRange(0, 0)  # modo indeterminado

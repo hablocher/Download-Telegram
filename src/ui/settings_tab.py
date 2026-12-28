@@ -132,6 +132,11 @@ class SettingsTab(QWidget):
         )
         sched_form.addRow("", self.minimize_to_tray_check)
 
+        self.check_on_startup_check = QCheckBox(
+            "Executar verificação automática ao abrir o app"
+        )
+        sched_form.addRow("", self.check_on_startup_check)
+
         form_container.addWidget(sched_group)
 
         # --- Grupo Calibre ---
@@ -205,6 +210,7 @@ class SettingsTab(QWidget):
             max(1, config.auto_check_interval_minutes)
         )
         self.minimize_to_tray_check.setChecked(config.minimize_to_tray)
+        self.check_on_startup_check.setChecked(config.check_on_startup)
         self.calibredb_edit.setText(config.calibredb_path)
         self.ebook_meta_edit.setText(config.ebook_meta_path)
 
@@ -227,6 +233,7 @@ class SettingsTab(QWidget):
             auto_check_enabled=self.auto_check_check.isChecked(),
             auto_check_interval_minutes=self.auto_check_interval_spin.value(),
             minimize_to_tray=self.minimize_to_tray_check.isChecked(),
+            check_on_startup=self.check_on_startup_check.isChecked(),
             calibredb_path=self.calibredb_edit.text().strip() or "calibredb",
             ebook_meta_path=self.ebook_meta_edit.text().strip() or "ebook-meta",
             base_dir=self._current_config.base_dir,

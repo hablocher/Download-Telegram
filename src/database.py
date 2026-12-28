@@ -147,6 +147,11 @@ class StateDatabase:
                     allowed_extensions TEXT NOT NULL DEFAULT '.epub,.pdf,.mobi,.azw3',
                     import_to_calibre INTEGER NOT NULL DEFAULT 1,
                     calibre_library_path TEXT NOT NULL DEFAULT '',
+                    include_keywords TEXT NOT NULL DEFAULT '',
+                    exclude_keywords TEXT NOT NULL DEFAULT '',
+                    min_size_mb INTEGER NOT NULL DEFAULT 0,
+                    max_size_mb INTEGER NOT NULL DEFAULT 0,
+                    subfolder_mode TEXT NOT NULL DEFAULT 'none',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -175,6 +180,19 @@ class StateDatabase:
                 conn.execute(
                     "UPDATE channels SET import_to_calibre = 0 WHERE trim(calibre_library_path) = ''"
                 )
+
+            extra_channel_cols = (
+                ("include_keywords", "TEXT NOT NULL DEFAULT ''"),
+                ("exclude_keywords", "TEXT NOT NULL DEFAULT ''"),
+                ("min_size_mb", "INTEGER NOT NULL DEFAULT 0"),
+                ("max_size_mb", "INTEGER NOT NULL DEFAULT 0"),
+                ("subfolder_mode", "TEXT NOT NULL DEFAULT 'none'"),
+            )
+            for col_name, col_def in extra_channel_cols:
+                if col_name not in ch_cols:
+                    conn.execute(
+                        f"ALTER TABLE channels ADD COLUMN {col_name} {col_def}"
+                    )
 
             # Migra imported_files de PK simples (message_id) para PK composta (channel_id, message_id)
             pk_cols = [
@@ -556,9 +574,10 @@ class StateDatabase:
                     default_start_message_id, next_message_id,
                     download_path, delay_between_downloads,
                     allowed_extensions, import_to_calibre, calibre_library_path,
-                    created_at, updated_at
+                    include_keywords, exclude_keywords, min_size_mb, max_size_mb,
+                    subfolder_mode, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(channel_id) DO UPDATE SET
                     name = excluded.name,
                     username = excluded.username,
@@ -570,6 +589,11 @@ class StateDatabase:
                     allowed_extensions = excluded.allowed_extensions,
                     import_to_calibre = excluded.import_to_calibre,
                     calibre_library_path = excluded.calibre_library_path,
+                    include_keywords = excluded.include_keywords,
+                    exclude_keywords = excluded.exclude_keywords,
+                    min_size_mb = excluded.min_size_mb,
+                    max_size_mb = excluded.max_size_mb,
+                    subfolder_mode = excluded.subfolder_mode,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -584,6 +608,11 @@ class StateDatabase:
                     exts_csv,
                     1 if channel.import_to_calibre else 0,
                     channel.calibre_library_path.strip(),
+                    channel.include_keywords.strip(),
+                    channel.exclude_keywords.strip(),
+                    max(0, int(channel.min_size_mb)),
+                    max(0, int(channel.max_size_mb)),
+                    (channel.subfolder_mode or "none").strip().lower(),
                     now,
                     now,
                 ),
@@ -637,6 +666,11 @@ class StateDatabase:
             allowed_extensions=exts or [".epub", ".pdf", ".mobi", ".azw3"],
             import_to_calibre=import_to_calibre,
             calibre_library_path=calibre_path,
+            include_keywords=str(row["include_keywords"] or "") if "include_keywords" in keys else "",
+            exclude_keywords=str(row["exclude_keywords"] or "") if "exclude_keywords" in keys else "",
+            min_size_mb=int(row["min_size_mb"] or 0) if "min_size_mb" in keys else 0,
+            max_size_mb=int(row["max_size_mb"] or 0) if "max_size_mb" in keys else 0,
+            subfolder_mode=str(row["subfolder_mode"] or "none") if "subfolder_mode" in keys else "none",
         )
 
     # --- Migração automática de arquivos legados ---

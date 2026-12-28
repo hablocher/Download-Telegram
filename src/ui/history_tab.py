@@ -36,10 +36,12 @@ class HistoryTab(QWidget):
     """Permite consultar e filtrar o histórico de arquivos gravado no SQLite."""
 
     refresh_requested = pyqtSignal(object, object, str)  # (channel_id, status, search)
+    retry_errors_requested = pyqtSignal(list)  # List[tuple[int, int]] (channel_id, message_id)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._channel_names: Dict[int, str] = {}
+        self._records: List[ImportedRecord] = []
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -75,6 +77,11 @@ class HistoryTab(QWidget):
         self.refresh_btn.setObjectName("primaryButton")
         self.refresh_btn.clicked.connect(self._emit_refresh)
         filters.addWidget(self.refresh_btn)
+
+        self.retry_errors_btn = QPushButton("Reprocessar erros")
+        self.retry_errors_btn.setEnabled(False)
+        self.retry_errors_btn.clicked.connect(self._emit_retry_errors)
+        filters.addWidget(self.retry_errors_btn)
 
         layout.addLayout(filters)
 
@@ -119,7 +126,17 @@ class HistoryTab(QWidget):
             self.search_edit.text().strip(),
         )
 
+    def _emit_retry_errors(self) -> None:
+        error_pairs = [
+            (rec.channel_id, rec.message_id)
+            for rec in self._records
+            if rec.status == "error" and rec.channel_id != 0
+        ]
+        if error_pairs:
+            self.retry_errors_requested.emit(error_pairs)
+
     def set_records(self, records: List[ImportedRecord]) -> None:
+        self._records = list(records)
         self.table.setRowCount(len(records))
         for row, rec in enumerate(records):
             ch_name = self._channel_names.get(rec.channel_id, str(rec.channel_id))
@@ -150,6 +167,13 @@ class HistoryTab(QWidget):
             ts = rec.processed_at.replace("T", " ")[:19] if rec.processed_at else ""
             self.table.setItem(row, 6, QTableWidgetItem(ts))
 
+        error_count = sum(
+            1 for r in records if r.status == "error" and r.channel_id != 0
+        )
+        self.retry_errors_btn.setEnabled(error_count > 0)
+        self.retry_errors_btn.setText(
+            f"Reprocessar erros ({error_count})" if error_count > 0 else "Reprocessar erros"
+        )
         self.count_label.setText(f"{len(records)} registro(s) exibido(s).")
 
     def current_filters(self) -> tuple[Optional[int], Optional[str], str]:

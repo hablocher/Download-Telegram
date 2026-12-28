@@ -69,6 +69,10 @@ class MainWindow(QMainWindow):
         self._refresh_history()
         self._apply_auto_check_timer()
         self.append_log("Aplicação inicializada. Configurações carregadas com sucesso.")
+        if self.config.check_on_startup:
+            QTimer.singleShot(
+                3000, lambda: self._trigger_background_check(from_timer=True)
+            )
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -130,6 +134,7 @@ class MainWindow(QMainWindow):
 
         # Sinais
         self.download_tab.start_requested.connect(self._start_incremental_download)
+        self.download_tab.pause_toggled.connect(self._toggle_pause_active_worker)
         self.download_tab.stop_requested.connect(self._stop_active_worker)
 
         self.scan_tab.scan_requested.connect(self._start_scan)
@@ -138,6 +143,7 @@ class MainWindow(QMainWindow):
         self.scan_tab.stop_requested.connect(self._stop_active_worker)
 
         self.history_tab.refresh_requested.connect(self._refresh_history)
+        self.history_tab.retry_errors_requested.connect(self._retry_history_errors)
 
         self.channels_tab.fetch_channels_requested.connect(self._start_fetch_channels)
         self.channels_tab.new_channel_selected.connect(self._start_fetch_latest_id)
@@ -562,6 +568,40 @@ class MainWindow(QMainWindow):
         self._active_worker = worker
         self._set_busy(True, owner="scan")
         worker.start()
+
+    def _retry_history_errors(self, error_pairs: list) -> None:
+        if self._active_worker is not None or not error_pairs:
+            return
+        if not self._validate_current_config():
+            return
+        # Agrupa por primeiro canal com erro para manter o fluxo simples e seguro
+        by_channel: dict[int, list[int]] = {}
+        for cid, mid in error_pairs:
+            by_channel.setdefault(int(cid), []).append(int(mid))
+        first_cid, msg_ids = next(iter(by_channel.items()))
+        state = self._make_state_repo()
+        ch = state.get_channel(first_cid)
+        eff_cfg = ch.to_app_config(self.config) if ch else self.config
+        self.append_log(
+            f"=== Reprocessando {len(msg_ids)} arquivo(s) com erro do canal {first_cid} ==="
+        )
+        worker = ImportSelectedWorker(
+            config=eff_cfg, message_ids=msg_ids, parent=self
+        )
+        worker.log_emitted.connect(self.append_log)
+        worker.progress_updated.connect(self.scan_tab.update_progress)
+        worker.finished_summary.connect(self._on_selective_import_finished)
+        worker.error_occurred.connect(self._on_worker_error)
+        worker.finished.connect(self._cleanup_worker)
+        self._active_worker = worker
+        self._set_busy(True, owner="scan")
+        worker.start()
+
+    def _toggle_pause_active_worker(self, paused: bool) -> None:
+        if self._active_worker is not None and hasattr(
+            self._active_worker, "set_paused"
+        ):
+            self._active_worker.set_paused(paused)
 
     def _stop_active_worker(self) -> None:
         if self._active_worker is not None:

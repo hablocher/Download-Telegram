@@ -16,7 +16,13 @@ from telethon import TelegramClient, errors
 
 from src.calibre_service import CalibreCatalog, CalibreService, normalize_text
 from src.config import AppConfig, ChannelConfig
-from src.file_utils import format_bytes, has_enough_disk_space, sanitize_filename
+from src.file_utils import (
+    format_bytes,
+    has_enough_disk_space,
+    matches_channel_filters,
+    resolve_download_dir,
+    sanitize_filename,
+)
 from src.state import ImportedRecord, StateRepository
 
 __all__ = [
@@ -501,6 +507,7 @@ class TelegramService:
         self,
         channels: Sequence[ChannelConfig],
         cancel_event: Optional[threading.Event] = None,
+        pause_event: Optional[threading.Event] = None,
     ) -> DownloadSummary:
         """Baixa de vários canais em 1 única conexão Telethon, alternando em Round-Robin.
 
@@ -681,6 +688,18 @@ class TelegramService:
                     if cancel_event and cancel_event.is_set():
                         summary.cancelled = True
                         break
+                    if pause_event is not None and pause_event.is_set():
+                        _push_status(ch, "Pausado")
+                        self._emit_progress(
+                            summary.downloaded, 0, "Pausado pelo usuário (clique em Retomar)"
+                        )
+                        while pause_event.is_set():
+                            if cancel_event and cancel_event.is_set():
+                                summary.cancelled = True
+                                break
+                            await asyncio.sleep(0.25)
+                        if summary.cancelled:
+                            break
                     if max_per_session > 0 and summary.downloaded >= max_per_session:
                         break
 
@@ -706,6 +725,22 @@ class TelegramService:
                             f"[{ch.name}] [IGNORADO] ID={message.id} | '{safe_name}' | ext='{ext}'"
                         )
                         ch_state.log_ignored_file(message.id, safe_name, ext)
+                        summary.ignored += 1
+                        continue
+
+                    ok_filter, filter_reason = matches_channel_filters(
+                        safe_name,
+                        file_size,
+                        include_keywords=ch.include_keywords,
+                        exclude_keywords=ch.exclude_keywords,
+                        min_size_mb=ch.min_size_mb,
+                        max_size_mb=ch.max_size_mb,
+                    )
+                    if not ok_filter:
+                        self._emit(
+                            f"[{ch.name}] [FILTRADO] ID={message.id} | '{safe_name}' — {filter_reason}"
+                        )
+                        ch_state.save_next_message_id(message.id + 1)
                         summary.ignored += 1
                         continue
 
@@ -736,7 +771,21 @@ class TelegramService:
                         summary.errors_count += 1
                         continue
 
-                    target_path = os.path.join(eff_cfg.download_path, safe_name)
+                    msg_dt = getattr(message, "date", None)
+                    dest_dir = resolve_download_dir(
+                        eff_cfg.download_path,
+                        ext=ext,
+                        message_dt=msg_dt,
+                        subfolder_mode=ch.subfolder_mode,
+                    )
+                    os.makedirs(dest_dir, exist_ok=True)
+                    target_path = os.path.join(dest_dir, safe_name)
+                    part_path = f"{target_path}.part"
+                    if os.path.exists(part_path):
+                        try:
+                            os.remove(part_path)
+                        except OSError:
+                            pass
                     if os.path.exists(target_path):
                         try:
                             os.remove(target_path)
@@ -750,9 +799,7 @@ class TelegramService:
                     progress_cb = self._make_download_progress_cb(
                         f"[{ch.name}] ID {message.id}"
                     )
-                    _, msg_date_iso = self._format_local_date(
-                        getattr(message, "date", None)
-                    )
+                    _, msg_date_iso = self._format_local_date(msg_dt)
 
                     download_completed = False
                     network_attempts = 0
@@ -760,20 +807,25 @@ class TelegramService:
                     path = None
                     while True:
                         try:
-                            path = await message.download_media(
-                                file=target_path,
+                            tmp_path = await message.download_media(
+                                file=part_path,
                                 progress_callback=progress_cb,
                             )
+                            if tmp_path and os.path.exists(tmp_path):
+                                os.replace(tmp_path, target_path)
+                                path = target_path
+                            else:
+                                path = None
                             download_completed = True
                             last_download_at = asyncio.get_running_loop().time()
                             break
                         except asyncio.CancelledError:
                             summary.cancelled = True
-                            if not download_completed and os.path.exists(target_path):
+                            if not download_completed and os.path.exists(part_path):
                                 try:
-                                    os.remove(target_path)
+                                    os.remove(part_path)
                                     self._emit(
-                                        f"[{ch.name}] [CANCELADO] Arquivo parcial removido: {target_path}"
+                                        f"[{ch.name}] [CANCELADO] Arquivo parcial removido: {part_path}"
                                     )
                                 except OSError:
                                     pass

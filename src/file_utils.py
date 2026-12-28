@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import shutil
@@ -58,3 +59,54 @@ def has_enough_disk_space(
         return free_bytes >= (required_bytes + safety_margin_bytes), int(free_bytes)
     except OSError:
         return True, 0
+
+
+def matches_channel_filters(
+    filename: str,
+    file_size: int,
+    include_keywords: str = "",
+    exclude_keywords: str = "",
+    min_size_mb: int = 0,
+    max_size_mb: int = 0,
+) -> tuple[bool, str]:
+    """Avalia filtros de palavras-chave e tamanho de um canal.
+
+    Retorna (aprovado, motivo_se_filtrado).
+    """
+    lower_name = (filename or "").lower()
+
+    if include_keywords.strip():
+        inc_terms = [t.strip().lower() for t in include_keywords.split(",") if t.strip()]
+        if inc_terms and not any(term in lower_name for term in inc_terms):
+            return False, f"não contém palavras exigidas ({', '.join(inc_terms)})"
+
+    if exclude_keywords.strip():
+        exc_terms = [t.strip().lower() for t in exclude_keywords.split(",") if t.strip()]
+        for term in exc_terms:
+            if term in lower_name:
+                return False, f"contém palavra excluída '{term}'"
+
+    if min_size_mb > 0 and file_size > 0 and file_size < (min_size_mb * 1024 * 1024):
+        return False, f"menor que {min_size_mb} MB ({format_bytes(file_size)})"
+
+    if max_size_mb > 0 and file_size > 0 and file_size > (max_size_mb * 1024 * 1024):
+        return False, f"maior que {max_size_mb} MB ({format_bytes(file_size)})"
+
+    return True, ""
+
+
+def resolve_download_dir(
+    base_dir: str,
+    ext: str = "",
+    message_dt: datetime.datetime | None = None,
+    subfolder_mode: str = "none",
+) -> str:
+    """Calcula a pasta final de salvamento conforme o modo de subpasta do canal."""
+    mode = (subfolder_mode or "none").strip().lower()
+    if mode == "extension":
+        folder = ext.lstrip(".").lower() or "outros"
+        return os.path.join(base_dir, folder)
+    if mode == "month":
+        dt = message_dt or datetime.datetime.now()
+        return os.path.join(base_dir, dt.strftime("%Y-%m"))
+    return base_dir
