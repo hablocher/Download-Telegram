@@ -20,3 +20,8 @@ __pycache__/
 htmlcov/
 .venv/
 venv/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec

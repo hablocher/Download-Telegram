@@ -12,12 +12,19 @@ from src.ui.main_window import MainWindow
 from src.ui.styles import APP_STYLESHEET
 
 
+def _get_base_dir() -> str:
+    """Retorna a pasta do executável (quando empacotado) ou do script."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Telegram → Calibre Downloader")
     app.setStyleSheet(APP_STYLESHEET)
 
-    base_dir = os.path.dirname(os.path.abspath(__file__))
+    base_dir = _get_base_dir()
     config_path = os.path.join(base_dir, DEFAULT_CONFIG_FILENAME)
     config_repo = ConfigRepository(config_path)
 

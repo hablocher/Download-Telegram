@@ -1,0 +1,38 @@
+name: Build Windows Package
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build executable with PyInstaller
+        run: |
+          pyinstaller --noconfirm --windowed --name "TelegramCalibreDownloader" app_gui.py
+
+      - name: Copy config template and zip package
+        shell: pwsh
+        run: |
+          Copy-Item config.ini.example dist\TelegramCalibreDownloader\config.ini.example
+          Compress-Archive -Path dist\TelegramCalibreDownloader\* -DestinationPath TelegramCalibreDownloader-windows.zip
+
+      - name: Upload Windows package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TelegramCalibreDownloader-windows
+          path: TelegramCalibreDownloader-windows.zip
+          retention-days: 30
