@@ -75,6 +75,7 @@ class AppConfig:
     interval_jitter_percent: int = 25
     files_per_turn: int = 1
     max_downloads_per_session: int = 0  # 0 = ilimitado
+    max_concurrent_downloads: int = 2
     auto_check_enabled: bool = False
     auto_check_interval_minutes: int = 30
     minimize_to_tray: bool = True
@@ -151,6 +152,8 @@ class AppConfig:
             errors.append("Arquivos por turno deve ser ao menos 1.")
         if self.max_downloads_per_session < 0:
             errors.append("Limite por sessão não pode ser negativo (use 0 para ilimitado).")
+        if self.max_concurrent_downloads < 1:
+            errors.append("Downloads simultâneos deve ser ao menos 1.")
         if self.auto_check_interval_minutes < 1:
             errors.append("Intervalo de verificação automática deve ser ao menos 1 minuto.")
         return errors
@@ -210,6 +213,7 @@ class ChannelConfig:
             interval_jitter_percent=base.interval_jitter_percent,
             files_per_turn=base.files_per_turn,
             max_downloads_per_session=base.max_downloads_per_session,
+            max_concurrent_downloads=base.max_concurrent_downloads,
             auto_check_enabled=base.auto_check_enabled,
             auto_check_interval_minutes=base.auto_check_interval_minutes,
             minimize_to_tray=base.minimize_to_tray,
@@ -298,6 +302,9 @@ class ConfigRepository:
             max_downloads_per_session=parser.getint(
                 "scheduler", "max_downloads_per_session", fallback=0
             ),
+            max_concurrent_downloads=parser.getint(
+                "scheduler", "max_concurrent_downloads", fallback=2
+            ),
             auto_check_enabled=parser.getboolean(
                 "scheduler", "auto_check_enabled", fallback=False
             ),
@@ -341,6 +348,7 @@ class ConfigRepository:
             ),
             "files_per_turn": str(max(1, config.files_per_turn)),
             "max_downloads_per_session": str(max(0, config.max_downloads_per_session)),
+            "max_concurrent_downloads": str(max(1, config.max_concurrent_downloads)),
             "auto_check_enabled": "true" if config.auto_check_enabled else "false",
             "auto_check_interval_minutes": str(
                 max(1, config.auto_check_interval_minutes)

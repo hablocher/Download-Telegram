@@ -26,6 +26,7 @@ from src.file_utils import (
 from src.state import ImportedRecord, StateRepository
 
 __all__ = [
+    "AdaptiveConcurrencyLimiter",
     "DownloadSummary",
     "ScannedFileItem",
     "TelegramService",
@@ -34,6 +35,44 @@ __all__ = [
     "has_enough_disk_space",
     "sanitize_filename",
 ]
+
+
+class AdaptiveConcurrencyLimiter:
+    """Controlador de concorrência adaptativo.
+
+    Permite iniciar com N downloads simultâneos (ex.: 2). Se o Telegram
+    retornar FloodWaitError, reduz automaticamente o limite para 1 pelo
+    restante da sessão.
+    """
+
+    def __init__(self, initial_limit: int = 2) -> None:
+        self.initial_limit = max(1, int(initial_limit))
+        self.current_limit = self.initial_limit
+        self.active = 0
+        self.throttled = False
+        self._cond = asyncio.Condition()
+
+    async def acquire(self) -> None:
+        async with self._cond:
+            while self.active >= self.current_limit:
+                await self._cond.wait()
+            self.active += 1
+
+    async def release(self) -> None:
+        async with self._cond:
+            self.active = max(0, self.active - 1)
+            self._cond.notify_all()
+
+    async def on_flood_wait(self) -> tuple[bool, int]:
+        """Reduz o limite para 1 caso esteja acima de 1. Retorna (reduziu, limite_anterior)."""
+        async with self._cond:
+            prev = self.current_limit
+            self.throttled = True
+            if self.current_limit > 1:
+                self.current_limit = 1
+                self._cond.notify_all()
+                return True, prev
+            return False, prev
 
 
 def compute_jittered_interval(base_seconds: float, jitter_percent: int) -> float:
@@ -526,13 +565,20 @@ class TelegramService:
         jitter_pct = max(0, min(90, int(self.config.interval_jitter_percent)))
         files_per_turn = max(1, int(self.config.files_per_turn))
         max_per_session = max(0, int(self.config.max_downloads_per_session))
+        max_concurrent = max(1, int(self.config.max_concurrent_downloads))
         cap_label = str(max_per_session) if max_per_session > 0 else "ilimitado"
 
         self._emit(
             f"[AGENDADOR] Iniciando Round-Robin em {len(channel_list)} canal(is) | "
+            f"Simultâneos: {max_concurrent} (auto-reduz p/ 1 em FloodWait) | "
             f"Intervalo global: {base_interval}s (±{jitter_pct}%) | "
             f"Arquivos por turno: {files_per_turn} | Limite sessão: {cap_label}"
         )
+
+        limiter = AdaptiveConcurrencyLimiter(initial_limit=max_concurrent)
+        active_downloads: set[asyncio.Task] = set()
+        planned_downloads = 0
+        global_cooldown_until = 0.0
 
         # Fila local de importação no Calibre (roda durante o intervalo anti-flood)
         calibre_queue: asyncio.Queue = asyncio.Queue()
@@ -660,6 +706,162 @@ class TelegramService:
                     }
                 )
 
+            async def _execute_one_download(
+                ch_obj: ChannelConfig,
+                eff_cfg_obj: AppConfig,
+                ch_state_obj: StateRepository,
+                ch_calibre_obj: CalibreService,
+                msg_obj,
+                safe_name_str: str,
+                file_sz: int,
+                target_p: str,
+                part_p: str,
+                date_iso_str: str,
+            ) -> None:
+                nonlocal global_cooldown_until, last_download_at
+                try:
+                    self._emit(
+                        f"[{ch_obj.name}] Baixando ID {msg_obj.id} | '{safe_name_str}' "
+                        f"(ativos: {limiter.active}/{limiter.current_limit})..."
+                    )
+                    _push_status(ch_obj, f"Baixando ID {msg_obj.id}")
+                    progress_cb = self._make_download_progress_cb(
+                        f"[{ch_obj.name}] ID {msg_obj.id}"
+                    )
+
+                    download_completed = False
+                    network_attempts = 0
+                    max_network_retries = 3
+                    path: Optional[str] = None
+
+                    while True:
+                        if cancel_event and cancel_event.is_set():
+                            summary.cancelled = True
+                            break
+                        # Respeita pausa global de FloodWait se outro download disparou
+                        now_t = asyncio.get_running_loop().time()
+                        if global_cooldown_until > now_t:
+                            await self._cancellable_sleep(
+                                global_cooldown_until - now_t, cancel_event
+                            )
+                            if cancel_event and cancel_event.is_set():
+                                summary.cancelled = True
+                                break
+                        try:
+                            tmp_path = await msg_obj.download_media(
+                                file=part_p,
+                                progress_callback=progress_cb,
+                            )
+                            if tmp_path and os.path.exists(tmp_path):
+                                os.replace(tmp_path, target_p)
+                                path = target_p
+                            else:
+                                path = None
+                            download_completed = True
+                            last_download_at = asyncio.get_running_loop().time()
+                            break
+                        except asyncio.CancelledError:
+                            summary.cancelled = True
+                            if not download_completed and os.path.exists(part_p):
+                                try:
+                                    os.remove(part_p)
+                                    self._emit(
+                                        f"[{ch_obj.name}] [CANCELADO] Arquivo parcial removido: {part_p}"
+                                    )
+                                except OSError:
+                                    pass
+                            raise
+                        except errors.FloodWaitError as exc:
+                            reduced, prev_lim = await limiter.on_flood_wait()
+                            if reduced:
+                                self._emit(
+                                    f"[AUTO-LIMIT] Telegram reclamou (FloodWait {exc.seconds}s). "
+                                    f"Reduzindo automaticamente de {prev_lim} para 1 download por vez!"
+                                )
+                            wait_fw = exc.seconds + 5
+                            global_cooldown_until = max(
+                                global_cooldown_until,
+                                asyncio.get_running_loop().time() + wait_fw,
+                            )
+                            self._emit(
+                                f"[FLOODWAIT GLOBAL] Aguardando {exc.seconds}s (+5s margem)..."
+                            )
+                            await self._cancellable_sleep(wait_fw, cancel_event)
+                            if cancel_event and cancel_event.is_set():
+                                summary.cancelled = True
+                                break
+                        except (ConnectionError, TimeoutError, OSError) as exc:
+                            network_attempts += 1
+                            if network_attempts > max_network_retries:
+                                self._emit(
+                                    f"[{ch_obj.name}] [ERRO] Falha de rede após {max_network_retries} "
+                                    f"tentativa(s) em ID {msg_obj.id}: {exc}"
+                                )
+                                summary.errors_count += 1
+                                ch_stats[ch_obj.channel_id]["err"] += 1
+                                path = None
+                                break
+                            backoff = 2 ** network_attempts
+                            self._emit(
+                                f"[{ch_obj.name}] [REDE] Erro transitório ({exc}). "
+                                f"Tentativa {network_attempts}/{max_network_retries} em {backoff}s..."
+                            )
+                            await self._cancellable_sleep(backoff, cancel_event)
+
+                    if summary.cancelled:
+                        return
+                    if not path:
+                        self._emit(
+                            f"[{ch_obj.name}] [ERRO] Falha ao baixar mídia da mensagem ID {msg_obj.id}."
+                        )
+                        summary.errors_count += 1
+                        ch_stats[ch_obj.channel_id]["err"] += 1
+                        return
+
+                    summary.downloaded += 1
+                    ch_stats[ch_obj.channel_id]["dl"] += 1
+                    summary.last_downloaded_id = msg_obj.id
+                    ch_state_obj.advance_next_message_id(msg_obj.id + 1)
+                    _push_status(ch_obj, "Na fila")
+                    actual_size = file_sz or (
+                        os.path.getsize(path) if os.path.exists(path) else 0
+                    )
+
+                    if ch_obj.import_to_calibre and ch_obj.calibre_library_path:
+                        self._emit(
+                            f"[{ch_obj.name}] Salvo em '{path}' — enfileirado para Calibre."
+                        )
+                        await calibre_queue.put(
+                            (
+                                ch_obj,
+                                ch_state_obj,
+                                ch_calibre_obj,
+                                path,
+                                msg_obj.id,
+                                safe_name_str,
+                                actual_size,
+                                date_iso_str,
+                            )
+                        )
+                    else:
+                        self._emit(
+                            f"[{ch_obj.name}] Salvo em '{path}' (somente download)."
+                        )
+                        ch_state_obj.log_imported_record(
+                            ImportedRecord(
+                                channel_id=ch_obj.channel_id,
+                                message_id=msg_obj.id,
+                                filename=safe_name_str,
+                                file_size=actual_size,
+                                message_date=date_iso_str,
+                                status="downloaded_only",
+                                details=f"Salvo em {path}",
+                                source="round_robin",
+                            )
+                        )
+                finally:
+                    await limiter.release()
+
             last_download_at: Optional[float] = None
 
             while queue:
@@ -667,7 +869,7 @@ class TelegramService:
                     summary.cancelled = True
                     self._emit("[CANCELADO] Agendador interrompido pelo usuário.")
                     break
-                if max_per_session > 0 and summary.downloaded >= max_per_session:
+                if max_per_session > 0 and planned_downloads >= max_per_session:
                     self._emit(
                         f"[LIMITE] Limite de {max_per_session} download(s) nesta sessão atingido."
                     )
@@ -700,7 +902,7 @@ class TelegramService:
                             await asyncio.sleep(0.25)
                         if summary.cancelled:
                             break
-                    if max_per_session > 0 and summary.downloaded >= max_per_session:
+                    if max_per_session > 0 and planned_downloads >= max_per_session:
                         break
 
                     try:
@@ -740,25 +942,9 @@ class TelegramService:
                         self._emit(
                             f"[{ch.name}] [FILTRADO] ID={message.id} | '{safe_name}' — {filter_reason}"
                         )
-                        ch_state.save_next_message_id(message.id + 1)
+                        ch_state.advance_next_message_id(message.id + 1)
                         summary.ignored += 1
                         continue
-
-                    # Aguarda intervalo global anti-flood (com jitter) antes do próximo download
-                    if last_download_at is not None and base_interval > 0:
-                        wait_s = compute_jittered_interval(base_interval, jitter_pct)
-                        elapsed = asyncio.get_running_loop().time() - last_download_at
-                        remaining = wait_s - elapsed
-                        if remaining > 0:
-                            self._emit_progress(
-                                summary.downloaded,
-                                0,
-                                f"Anti-flood: aguardando {remaining:.1f}s (próx: {ch.name})",
-                            )
-                            await self._cancellable_sleep(remaining, cancel_event)
-                            if cancel_event and cancel_event.is_set():
-                                summary.cancelled = True
-                                break
 
                     ok_space, free_bytes = has_enough_disk_space(
                         eff_cfg.download_path, file_size
@@ -771,6 +957,30 @@ class TelegramService:
                         summary.errors_count += 1
                         continue
 
+                    # Aguarda vaga no limitador adaptativo (2 → 1 automaticamente se FloodWait)
+                    await limiter.acquire()
+                    if cancel_event and cancel_event.is_set():
+                        await limiter.release()
+                        summary.cancelled = True
+                        break
+
+                    # Aguarda intervalo global anti-flood (com jitter) entre inícios de download
+                    if last_download_at is not None and base_interval > 0:
+                        wait_s = compute_jittered_interval(base_interval, jitter_pct)
+                        elapsed = asyncio.get_running_loop().time() - last_download_at
+                        remaining = wait_s - elapsed
+                        if remaining > 0:
+                            self._emit_progress(
+                                summary.downloaded,
+                                0,
+                                f"Anti-flood: aguardando {remaining:.1f}s (próx: {ch.name})",
+                            )
+                            await self._cancellable_sleep(remaining, cancel_event)
+                            if cancel_event and cancel_event.is_set():
+                                await limiter.release()
+                                summary.cancelled = True
+                                break
+
                     msg_dt = getattr(message, "date", None)
                     dest_dir = resolve_download_dir(
                         eff_cfg.download_path,
@@ -781,137 +991,44 @@ class TelegramService:
                     os.makedirs(dest_dir, exist_ok=True)
                     target_path = os.path.join(dest_dir, safe_name)
                     part_path = f"{target_path}.part"
-                    if os.path.exists(part_path):
-                        try:
-                            os.remove(part_path)
-                        except OSError:
-                            pass
-                    if os.path.exists(target_path):
-                        try:
-                            os.remove(target_path)
-                        except OSError:
-                            pass
+                    for p in (part_path, target_path):
+                        if os.path.exists(p):
+                            try:
+                                os.remove(p)
+                            except OSError:
+                                pass
 
-                    self._emit(
-                        f"[{ch.name}] Baixando ID {message.id} | '{safe_name}'..."
-                    )
-                    _push_status(ch, f"Baixando ID {message.id}")
-                    progress_cb = self._make_download_progress_cb(
-                        f"[{ch.name}] ID {message.id}"
-                    )
                     _, msg_date_iso = self._format_local_date(msg_dt)
-
-                    download_completed = False
-                    network_attempts = 0
-                    max_network_retries = 3
-                    path = None
-                    while True:
-                        try:
-                            tmp_path = await message.download_media(
-                                file=part_path,
-                                progress_callback=progress_cb,
-                            )
-                            if tmp_path and os.path.exists(tmp_path):
-                                os.replace(tmp_path, target_path)
-                                path = target_path
-                            else:
-                                path = None
-                            download_completed = True
-                            last_download_at = asyncio.get_running_loop().time()
-                            break
-                        except asyncio.CancelledError:
-                            summary.cancelled = True
-                            if not download_completed and os.path.exists(part_path):
-                                try:
-                                    os.remove(part_path)
-                                    self._emit(
-                                        f"[{ch.name}] [CANCELADO] Arquivo parcial removido: {part_path}"
-                                    )
-                                except OSError:
-                                    pass
-                            raise
-                        except errors.FloodWaitError as exc:
-                            wait_fw = exc.seconds + 5
-                            self._emit(
-                                f"[FLOODWAIT GLOBAL] Aguardando {exc.seconds}s (+5s margem)..."
-                            )
-                            await self._cancellable_sleep(wait_fw, cancel_event)
-                            if cancel_event and cancel_event.is_set():
-                                summary.cancelled = True
-                                break
-                        except (ConnectionError, TimeoutError, OSError) as exc:
-                            network_attempts += 1
-                            if network_attempts > max_network_retries:
-                                self._emit(
-                                    f"[{ch.name}] [ERRO] Falha de rede após {max_network_retries} "
-                                    f"tentativa(s) em ID {message.id}: {exc}"
-                                )
-                                summary.errors_count += 1
-                                path = None
-                                break
-                            backoff = 2 ** network_attempts
-                            self._emit(
-                                f"[{ch.name}] [REDE] Erro transitório ({exc}). "
-                                f"Tentativa {network_attempts}/{max_network_retries} em {backoff}s..."
-                            )
-                            await self._cancellable_sleep(backoff, cancel_event)
-
-                    if summary.cancelled:
-                        break
-                    if not path:
-                        self._emit(
-                            f"[{ch.name}] [ERRO] Falha ao baixar mídia da mensagem ID {message.id}."
-                        )
-                        summary.errors_count += 1
-                        continue
-
-                    summary.downloaded += 1
-                    ch_stats[ch.channel_id]["dl"] += 1
-                    summary.last_downloaded_id = message.id
+                    planned_downloads += 1
                     downloaded_this_turn += 1
-                    ch_state.save_next_message_id(message.id + 1)
-                    _push_status(ch, "Na fila")
-                    actual_size = file_size or (
-                        os.path.getsize(path) if os.path.exists(path) else 0
+                    task = asyncio.create_task(
+                        _execute_one_download(
+                            ch,
+                            eff_cfg,
+                            ch_state,
+                            ch_calibre,
+                            message,
+                            safe_name,
+                            file_size,
+                            target_path,
+                            part_path,
+                            msg_date_iso,
+                        )
                     )
-
-                    if ch.import_to_calibre and ch.calibre_library_path:
-                        self._emit(
-                            f"[{ch.name}] Salvo em '{path}' — enfileirado para Calibre."
-                        )
-                        await calibre_queue.put(
-                            (
-                                ch,
-                                ch_state,
-                                ch_calibre,
-                                path,
-                                message.id,
-                                safe_name,
-                                actual_size,
-                                msg_date_iso,
-                            )
-                        )
-                    else:
-                        self._emit(
-                            f"[{ch.name}] Salvo em '{path}' (somente download)."
-                        )
-                        ch_state.log_imported_record(
-                            ImportedRecord(
-                                channel_id=ch.channel_id,
-                                message_id=message.id,
-                                filename=safe_name,
-                                file_size=actual_size,
-                                message_date=msg_date_iso,
-                                status="downloaded_only",
-                                details=f"Salvo em {path}",
-                                source="round_robin",
-                            )
-                        )
+                    active_downloads.add(task)
+                    task.add_done_callback(active_downloads.discard)
 
                 if summary.cancelled:
                     break
                 if not exhausted:
                     queue.append(slot)
+
+            # Aguarda downloads simultâneos em andamento
+            if active_downloads:
+                if summary.cancelled:
+                    for t in list(active_downloads):
+                        t.cancel()
+                await asyncio.gather(*list(active_downloads), return_exceptions=True)
 
             # Finaliza fila local do Calibre se não foi cancelado
             if not summary.cancelled and not calibre_queue.empty():
@@ -936,6 +1053,10 @@ class TelegramService:
             )
         except asyncio.CancelledError:
             summary.cancelled = True
+            for t in list(active_downloads):
+                t.cancel()
+            if active_downloads:
+                await asyncio.gather(*list(active_downloads), return_exceptions=True)
             calibre_task.cancel()
             try:
                 await calibre_task

@@ -16,6 +16,7 @@ def test_load_and_save_config_roundtrip(tmp_path):
         auto_check_enabled=True,
         auto_check_interval_minutes=15,
         minimize_to_tray=False,
+        max_concurrent_downloads=3,
         base_dir=str(tmp_path),
     )
 
@@ -30,6 +31,7 @@ def test_load_and_save_config_roundtrip(tmp_path):
     assert loaded.auto_check_enabled is True
     assert loaded.auto_check_interval_minutes == 15
     assert loaded.minimize_to_tray is False
+    assert loaded.max_concurrent_downloads == 3
     assert loaded.validate() == []
 
     # Garante que config.ini contém apenas as seções globais mínimas
@@ -49,7 +51,8 @@ def test_validate_catches_invalid_fields():
         interval_jitter_percent=95,
         files_per_turn=0,
         max_downloads_per_session=-1,
+        max_concurrent_downloads=0,
         auto_check_interval_minutes=0,
     )
     errors = cfg.validate()
-    assert len(errors) == 8
+    assert len(errors) == 9

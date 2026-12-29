@@ -117,6 +117,14 @@ class SettingsTab(QWidget):
         self.max_per_session_spin.setSpecialValueText("Ilimitado")
         sched_form.addRow("Limite por sessão (0 = ilimitado):", self.max_per_session_spin)
 
+        self.max_concurrent_spin = QSpinBox()
+        self.max_concurrent_spin.setRange(1, 8)
+        self.max_concurrent_spin.setToolTip(
+            "Inicia com este número de downloads simultâneos. "
+            "Se o Telegram retornar FloodWait, reduz automaticamente para 1."
+        )
+        sched_form.addRow("Downloads simultâneos (auto-reduz p/ 1):", self.max_concurrent_spin)
+
         self.auto_check_check = QCheckBox(
             "Verificar e baixar automaticamente em segundo plano"
         )
@@ -205,6 +213,7 @@ class SettingsTab(QWidget):
         self.jitter_spin.setValue(min(90, max(0, config.interval_jitter_percent)))
         self.files_per_turn_spin.setValue(max(1, config.files_per_turn))
         self.max_per_session_spin.setValue(max(0, config.max_downloads_per_session))
+        self.max_concurrent_spin.setValue(max(1, config.max_concurrent_downloads))
         self.auto_check_check.setChecked(config.auto_check_enabled)
         self.auto_check_interval_spin.setValue(
             max(1, config.auto_check_interval_minutes)
@@ -230,6 +239,7 @@ class SettingsTab(QWidget):
             interval_jitter_percent=self.jitter_spin.value(),
             files_per_turn=self.files_per_turn_spin.value(),
             max_downloads_per_session=self.max_per_session_spin.value(),
+            max_concurrent_downloads=self.max_concurrent_spin.value(),
             auto_check_enabled=self.auto_check_check.isChecked(),
             auto_check_interval_minutes=self.auto_check_interval_spin.value(),
             minimize_to_tray=self.minimize_to_tray_check.isChecked(),
