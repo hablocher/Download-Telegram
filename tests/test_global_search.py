@@ -99,10 +99,10 @@ def test_search_files_across_channels_and_download(tmp_path, monkeypatch):
         interval_jitter_percent=0,
         base_dir=str(tmp_path),
     )
-    m1 = _FakeMessage(10, "Duna - Frank Herbert.epub", 500, -1001, "Canal A", True)
-    m2 = _FakeMessage(11, "Outro Livro.epub", 300, -1001, "Canal A", True)
-    m3 = _FakeMessage(20, "Duna Parte 2.mkv", 2000, -1002, "Canal B", True)
-    m_dm = _FakeMessage(30, "Duna DM.pdf", 100, 55, "DM", False)
+    m1 = _FakeMessage(10, "Duna - Frank Herbert.epub", 4, -1001, "Canal A", True)
+    m2 = _FakeMessage(11, "Outro Livro.epub", 4, -1001, "Canal A", True)
+    m3 = _FakeMessage(20, "Duna Parte 2.mkv", 4, -1002, "Canal B", True)
+    m_dm = _FakeMessage(30, "Duna DM.pdf", 4, 55, "DM", False)
 
     by_ch = {
         -1001: [m1, m2],
@@ -212,9 +212,9 @@ def test_download_search_results_parallel_and_flood_fallback(tmp_path, monkeypat
     monkeypatch.setattr(svc, "_cancellable_sleep", lambda *a, **kw: asyncio.sleep(0))
 
     items = [
-        GlobalSearchResult(-1001, "C", 1, "", "", "a.epub", ".epub", 10),
-        GlobalSearchResult(-1001, "C", 2, "", "", "b.epub", ".epub", 10),
-        GlobalSearchResult(-1001, "C", 3, "", "", "c.epub", ".epub", 10),
+        GlobalSearchResult(-1001, "C", 1, "", "", "a.epub", ".epub", 2),
+        GlobalSearchResult(-1001, "C", 2, "", "", "b.epub", ".epub", 2),
+        GlobalSearchResult(-1001, "C", 3, "", "", "c.epub", ".epub", 2),
     ]
     summary = asyncio.run(svc.download_search_results(items, str(tmp_path / "out")))
     assert summary.downloaded == 3

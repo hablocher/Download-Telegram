@@ -355,3 +355,36 @@ class DownloadSearchResultsWorker(_BaseTelegramWorker):
             self.finished_summary.emit(DownloadSummary(cancelled=True))
         except Exception as exc:
             self.error_occurred.emit(str(exc))
+
+
+class DownloadByLinkWorker(_BaseTelegramWorker):
+    """Baixa um arquivo específico a partir de um link t.me/..."""
+
+    finished_summary = pyqtSignal(object)  # DownloadSummary
+
+    def __init__(
+        self,
+        config: AppConfig,
+        url: str,
+        dest_dir: str,
+        parent=None,
+    ) -> None:
+        super().__init__(config, parent)
+        self.url = url
+        self.dest_dir = dest_dir
+
+    def run(self) -> None:
+        service = self._build_service()
+        try:
+            summary: DownloadSummary = self._run_coro(
+                service.download_by_link(
+                    url=self.url,
+                    dest_dir=self.dest_dir,
+                    cancel_event=self.cancel_event,
+                )
+            )
+            self.finished_summary.emit(summary)
+        except asyncio.CancelledError:
+            self.finished_summary.emit(DownloadSummary(cancelled=True))
+        except Exception as exc:
+            self.error_occurred.emit(str(exc))

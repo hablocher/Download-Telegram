@@ -6,7 +6,7 @@ import asyncio
 import collections
 import datetime
 import os
-import random
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -16,6 +16,7 @@ from telethon import TelegramClient, errors
 from telethon.tl.types import InputMessagesFilterDocument
 
 from src.calibre_service import CalibreCatalog, CalibreService, normalize_text
+from src.concurrency import AdaptiveConcurrencyLimiter, compute_jittered_interval
 from src.config import AppConfig, ChannelConfig
 from src.file_utils import (
     format_bytes,
@@ -26,6 +27,28 @@ from src.file_utils import (
 )
 from src.state import ImportedRecord, StateRepository
 
+_PRIVATE_LINK_RE = re.compile(r"(?:https?://)?t\.me/c/(\d+)/(\d+)", re.IGNORECASE)
+_PUBLIC_LINK_RE = re.compile(
+    r"(?:https?://)?t\.me/([A-Za-z0-9_]{4,})/(\d+)", re.IGNORECASE
+)
+
+
+def parse_telegram_message_link(url: str) -> Optional[tuple[int | str, int]]:
+    """Extrai (channel_id_ou_username, message_id) de um link t.me."""
+    text = (url or "").strip()
+    if not text:
+        return None
+    m_priv = _PRIVATE_LINK_RE.search(text)
+    if m_priv:
+        return int(f"-100{m_priv.group(1)}"), int(m_priv.group(2))
+    m_pub = _PUBLIC_LINK_RE.search(text)
+    if m_pub:
+        username = m_pub.group(1)
+        if username.lower() != "c":
+            return username, int(m_pub.group(2))
+    return None
+
+
 __all__ = [
     "AdaptiveConcurrencyLimiter",
     "DownloadSummary",
@@ -35,57 +58,9 @@ __all__ = [
     "compute_jittered_interval",
     "format_bytes",
     "has_enough_disk_space",
+    "parse_telegram_message_link",
     "sanitize_filename",
 ]
-
-
-class AdaptiveConcurrencyLimiter:
-    """Controlador de concorrência adaptativo.
-
-    Permite iniciar com N downloads simultâneos (ex.: 2). Se o Telegram
-    retornar FloodWaitError, reduz automaticamente o limite para 1 pelo
-    restante da sessão.
-    """
-
-    def __init__(self, initial_limit: int = 2) -> None:
-        self.initial_limit = max(1, int(initial_limit))
-        self.current_limit = self.initial_limit
-        self.active = 0
-        self.throttled = False
-        self._cond = asyncio.Condition()
-
-    async def acquire(self) -> None:
-        async with self._cond:
-            while self.active >= self.current_limit:
-                await self._cond.wait()
-            self.active += 1
-
-    async def release(self) -> None:
-        async with self._cond:
-            self.active = max(0, self.active - 1)
-            self._cond.notify_all()
-
-    async def on_flood_wait(self) -> tuple[bool, int]:
-        """Reduz o limite para 1 caso esteja acima de 1. Retorna (reduziu, limite_anterior)."""
-        async with self._cond:
-            prev = self.current_limit
-            self.throttled = True
-            if self.current_limit > 1:
-                self.current_limit = 1
-                self._cond.notify_all()
-                return True, prev
-            return False, prev
-
-
-def compute_jittered_interval(base_seconds: float, jitter_percent: int) -> float:
-    """Aplica variação aleatória (±jitter_percent%) ao intervalo global anti-flood."""
-    if base_seconds <= 0:
-        return 0.0
-    j = max(0, min(90, int(jitter_percent))) / 100.0
-    if j == 0:
-        return float(base_seconds)
-    factor = random.uniform(1.0 - j, 1.0 + j)
-    return max(0.0, float(base_seconds) * factor)
 
 LogCallback = Callable[[str], None]
 ProgressCallback = Callable[[int, int, str], None]
@@ -133,6 +108,7 @@ class GlobalSearchResult:
     filename: str
     ext: str
     file_size: int
+    local_status: str = ""  # "" | "imported" | "duplicate" | "downloaded_only"
 
 
 class TelegramService:
@@ -360,6 +336,16 @@ class TelegramService:
                     )
                     break
 
+            # Enriquece resultados com status local do SQLite (sem RPC extra)
+            ids_by_ch: dict[int, list[int]] = {}
+            for item in results:
+                ids_by_ch.setdefault(item.channel_id, []).append(item.message_id)
+            for ch_id, ch_ids in ids_by_ch.items():
+                known = self.state.db.get_imported_by_ids(ch_ids, channel_id=ch_id)
+                for item in results:
+                    if item.channel_id == ch_id and item.message_id in known:
+                        item.local_status = known[item.message_id].status
+
             self._emit(
                 f"[BUSCA GLOBAL] Concluída! {len(results)} arquivo(s) encontrado(s)."
             )
@@ -462,6 +448,12 @@ class TelegramService:
                                 file=part_p, progress_callback=progress_cb
                             )
                             if tmp_path and os.path.exists(tmp_path):
+                                if sr_item.file_size > 0:
+                                    actual_sz = os.path.getsize(tmp_path)
+                                    if actual_sz != sr_item.file_size:
+                                        raise ConnectionError(
+                                            f"download incompleto ({actual_sz}/{sr_item.file_size} bytes)"
+                                        )
                                 os.replace(tmp_path, target_p)
                                 path = target_p
                             download_completed = True
@@ -622,6 +614,60 @@ class TelegramService:
             await self._safe_disconnect(client)
 
         return summary
+
+    async def download_by_link(
+        self,
+        url: str,
+        dest_dir: str,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> DownloadSummary:
+        """Baixa um único arquivo a partir de um link t.me/c/<id>/<msg_id> ou t.me/<user>/<msg_id>."""
+        parsed = parse_telegram_message_link(url)
+        if parsed is None:
+            self._emit(f"[LINK] URL inválida: '{url}'")
+            return DownloadSummary(errors_count=1)
+
+        peer, msg_id = parsed
+        self._emit(f"[LINK] Buscando mensagem ID {msg_id} em {peer}...")
+        client = self._create_client()
+        try:
+            await client.start()
+            entity = await client.get_entity(peer)
+            message = await client.get_messages(entity, ids=msg_id)
+            if not message:
+                self._emit(f"[LINK] Mensagem ID {msg_id} não encontrada.")
+                return DownloadSummary(errors_count=1)
+            doc_info = self._extract_document_info(message)
+            if not doc_info:
+                self._emit(f"[LINK] Mensagem ID {msg_id} não possui arquivo/documento.")
+                return DownloadSummary(ignored=1)
+            filename, ext, file_size = doc_info
+            ch_id = int(getattr(entity, "id", 0) or (peer if isinstance(peer, int) else 0))
+            if ch_id > 0 and not str(ch_id).startswith("-100"):
+                ch_id = int(f"-100{ch_id}")
+            ch_name = str(getattr(entity, "title", None) or peer)
+            date_local, date_iso = self._format_local_date(getattr(message, "date", None))
+            item = GlobalSearchResult(
+                channel_id=ch_id,
+                channel_name=ch_name,
+                message_id=int(msg_id),
+                date_local=date_local,
+                date_iso=date_iso,
+                filename=filename or f"msg_{msg_id}{ext}",
+                ext=ext,
+                file_size=file_size,
+            )
+        except asyncio.CancelledError:
+            return DownloadSummary(cancelled=True)
+        except Exception as exc:
+            self._emit(f"[LINK] Erro ao buscar mensagem: {exc}")
+            return DownloadSummary(errors_count=1)
+        finally:
+            await self._safe_disconnect(client)
+
+        return await self.download_search_results(
+            [item], dest_dir=dest_dir, cancel_event=cancel_event
+        )
 
     @staticmethod
     def _extract_document_info(message) -> Optional[tuple[str, str, int]]:

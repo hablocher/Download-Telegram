@@ -34,6 +34,7 @@ from src.ui.scan_tab import ScanTab
 from src.ui.search_tab import SearchTab
 from src.ui.settings_tab import SettingsTab
 from src.ui.workers import (
+    DownloadByLinkWorker,
     DownloadSearchResultsWorker,
     GetLatestMessageIdWorker,
     GlobalSearchWorker,
@@ -157,6 +158,8 @@ class MainWindow(QMainWindow):
 
         self.search_tab.search_requested.connect(self._start_global_search)
         self.search_tab.download_requested.connect(self._start_search_download)
+        self.search_tab.link_download_requested.connect(self._start_link_download)
+        self.search_tab.clear_history_requested.connect(self._clear_search_history)
         self.search_tab.dest_dir_changed.connect(self._save_search_dest_dir)
         self.search_tab.stop_requested.connect(self._stop_active_worker)
 
@@ -591,6 +594,30 @@ class MainWindow(QMainWindow):
     def _save_search_dest_dir(self, path: str) -> None:
         if path:
             self._make_state_repo().db.set_state("global_search_dest_dir", path)
+
+    def _clear_search_history(self) -> None:
+        state = self._make_state_repo()
+        state.clear_search_history()
+        self.search_tab.set_search_history([])
+        self.append_log("[BUSCA GLOBAL] Histórico de buscas limpo.")
+
+    def _start_link_download(self, url: str, dest_dir: str) -> None:
+        if self._active_worker is not None:
+            return
+        if not self._validate_current_config():
+            return
+        self.append_log(f"=== Baixando por link: {url} → '{dest_dir}' ===")
+        worker = DownloadByLinkWorker(
+            self.config, url=url, dest_dir=dest_dir, parent=self
+        )
+        worker.log_emitted.connect(self.append_log)
+        worker.progress_updated.connect(self.search_tab.update_progress)
+        worker.finished_summary.connect(self._on_search_download_finished)
+        worker.error_occurred.connect(self._on_worker_error)
+        worker.finished.connect(self._cleanup_worker)
+        self._active_worker = worker
+        self._set_busy(True, owner="search")
+        worker.start()
 
     def _start_global_search(self, query: str, limit_per_channel: int) -> None:
         if self._active_worker is not None:

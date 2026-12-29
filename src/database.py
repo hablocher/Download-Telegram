@@ -584,6 +584,10 @@ class StateDatabase:
             ).fetchall()
             return [str(row["query"]) for row in rows]
 
+    def clear_search_history(self) -> None:
+        with self._write_lock, self._connect() as conn:
+            conn.execute("DELETE FROM search_history")
+
     # --- channels ---
 
     def list_channels(self, only_enabled: bool = False) -> List[ChannelConfig]:
