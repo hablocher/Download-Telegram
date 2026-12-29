@@ -31,9 +31,12 @@ from src.ui.channels_tab import ChannelsTab
 from src.ui.download_tab import DownloadTab
 from src.ui.history_tab import HistoryTab
 from src.ui.scan_tab import ScanTab
+from src.ui.search_tab import SearchTab
 from src.ui.settings_tab import SettingsTab
 from src.ui.workers import (
+    DownloadSearchResultsWorker,
     GetLatestMessageIdWorker,
+    GlobalSearchWorker,
     ImportSelectedWorker,
     ListChannelsWorker,
     MultiChannelIncrementalWorker,
@@ -86,12 +89,17 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.download_tab = DownloadTab(self.config)
         self.scan_tab = ScanTab()
+        saved_search_dir = (
+            self._make_state_repo().db.get_state("global_search_dest_dir") or ""
+        )
+        self.search_tab = SearchTab(default_dest_dir=saved_search_dir)
         self.history_tab = HistoryTab()
         self.channels_tab = ChannelsTab(self.config)
         self.settings_tab = SettingsTab(self.config)
 
         self.tabs.addTab(self.download_tab, "Download Incremental")
         self.tabs.addTab(self.scan_tab, "Varredura por Datas")
+        self.tabs.addTab(self.search_tab, "Buscar em Canais")
         self.tabs.addTab(self.history_tab, "Histórico")
         self.tabs.addTab(self.channels_tab, "Canais")
         self.tabs.addTab(self.settings_tab, "Configurações")
@@ -141,6 +149,11 @@ class MainWindow(QMainWindow):
         self.scan_tab.sync_period_requested.connect(self._start_sync_period)
         self.scan_tab.import_requested.connect(self._start_selective_import)
         self.scan_tab.stop_requested.connect(self._stop_active_worker)
+
+        self.search_tab.search_requested.connect(self._start_global_search)
+        self.search_tab.download_requested.connect(self._start_search_download)
+        self.search_tab.dest_dir_changed.connect(self._save_search_dest_dir)
+        self.search_tab.stop_requested.connect(self._stop_active_worker)
 
         self.history_tab.refresh_requested.connect(self._refresh_history)
         self.history_tab.retry_errors_requested.connect(self._retry_history_errors)
@@ -403,6 +416,7 @@ class MainWindow(QMainWindow):
         self._active_owner = owner if busy else None
         self.download_tab.set_busy(busy, is_active_tab_task=(owner == "download"))
         self.scan_tab.set_busy(busy, is_active_tab_task=(owner == "scan"))
+        self.search_tab.set_busy(busy, is_active_tab_task=(owner == "search"))
         self.channels_tab.set_busy(busy)
         self.settings_tab.save_btn.setEnabled(not busy)
         self.settings_tab.reload_btn.setEnabled(not busy)
@@ -569,6 +583,65 @@ class MainWindow(QMainWindow):
         self._set_busy(True, owner="scan")
         worker.start()
 
+    def _save_search_dest_dir(self, path: str) -> None:
+        if path:
+            self._make_state_repo().db.set_state("global_search_dest_dir", path)
+
+    def _start_global_search(self, query: str, limit_per_channel: int) -> None:
+        if self._active_worker is not None:
+            return
+        if not self._validate_current_config():
+            return
+        self.append_log(
+            f"=== Buscando '{query}' em todos os canais assinados (máx {limit_per_channel}/canal) ==="
+        )
+        worker = GlobalSearchWorker(
+            self.config,
+            query=query,
+            limit_per_channel=limit_per_channel,
+            parent=self,
+        )
+        worker.log_emitted.connect(self.append_log)
+        worker.progress_updated.connect(self.search_tab.update_progress)
+        worker.finished_results.connect(self.search_tab.set_results)
+        worker.error_occurred.connect(self._on_worker_error)
+        worker.finished.connect(self._cleanup_worker)
+        self._active_worker = worker
+        self._set_busy(True, owner="search")
+        worker.start()
+
+    def _start_search_download(self, results: list, dest_dir: str) -> None:
+        if self._active_worker is not None or not results:
+            return
+        if not self._validate_current_config():
+            return
+        self.append_log(
+            f"=== Baixando {len(results)} arquivo(s) da busca global para '{dest_dir}' ==="
+        )
+        worker = DownloadSearchResultsWorker(
+            self.config,
+            results=results,
+            dest_dir=dest_dir,
+            parent=self,
+        )
+        worker.log_emitted.connect(self.append_log)
+        worker.progress_updated.connect(self.search_tab.update_progress)
+        worker.finished_summary.connect(self._on_search_download_finished)
+        worker.error_occurred.connect(self._on_worker_error)
+        worker.finished.connect(self._cleanup_worker)
+        self._active_worker = worker
+        self._set_busy(True, owner="search")
+        worker.start()
+
+    def _on_search_download_finished(self, summary: DownloadSummary) -> None:
+        self.search_tab.status_label.setText(
+            f"Download concluído! Baixados: {summary.downloaded} | Erros: {summary.errors_count}"
+        )
+        self._notify(
+            "Busca Global — Download concluído",
+            f"Baixados: {summary.downloaded} | Erros: {summary.errors_count}",
+        )
+
     def _retry_history_errors(self, error_pairs: list) -> None:
         if self._active_worker is not None or not error_pairs:
             return
@@ -700,6 +773,7 @@ class MainWindow(QMainWindow):
                 "progress_updated",
                 "finished_summary",
                 "finished_items",
+                "finished_results",
                 "items_ready",
                 "channels_loaded",
                 "latest_id_loaded",

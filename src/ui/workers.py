@@ -61,7 +61,6 @@ class _BaseTelegramWorker(QThread):
             self._loop = loop
             self._main_task = task
         try:
-            # Se o usuário clicou em Parar antes de o loop iniciar, já cancela aqui
             if self.cancel_event.is_set():
                 task.cancel()
             return loop.run_until_complete(task)
@@ -261,7 +260,7 @@ class GetLatestMessageIdWorker(_BaseTelegramWorker):
 
 
 class MultiChannelIncrementalWorker(_BaseTelegramWorker):
-    """Executa download incremental em Round-Robin (1 conexão, intervalo global + jitter)."""
+    """Executa download incremental em Round-Robin (1 conexão, concorrência adaptativa)."""
 
     finished_summary = pyqtSignal(object)  # DownloadSummary agregado
     channel_status_updated = pyqtSignal(int, str, str, int, int, int, int)
@@ -283,6 +282,72 @@ class MultiChannelIncrementalWorker(_BaseTelegramWorker):
                     channels=self.channels,
                     cancel_event=self.cancel_event,
                     pause_event=self.pause_event,
+                )
+            )
+            self.finished_summary.emit(summary)
+        except asyncio.CancelledError:
+            self.finished_summary.emit(DownloadSummary(cancelled=True))
+        except Exception as exc:
+            self.error_occurred.emit(str(exc))
+
+
+class GlobalSearchWorker(_BaseTelegramWorker):
+    """Busca arquivos por palavras em todos os canais assinados."""
+
+    finished_results = pyqtSignal(list)  # List[GlobalSearchResult]
+
+    def __init__(
+        self,
+        config: AppConfig,
+        query: str,
+        limit_per_channel: int = 30,
+        parent=None,
+    ) -> None:
+        super().__init__(config, parent)
+        self.query = query
+        self.limit_per_channel = int(limit_per_channel)
+
+    def run(self) -> None:
+        service = self._build_service()
+        try:
+            results = self._run_coro(
+                service.search_files_across_channels(
+                    query=self.query,
+                    limit_per_channel=self.limit_per_channel,
+                    cancel_event=self.cancel_event,
+                )
+            )
+            self.finished_results.emit(results)
+        except asyncio.CancelledError:
+            self.finished_results.emit([])
+        except Exception as exc:
+            self.error_occurred.emit(str(exc))
+
+
+class DownloadSearchResultsWorker(_BaseTelegramWorker):
+    """Baixa os arquivos escolhidos na busca global para uma pasta específica."""
+
+    finished_summary = pyqtSignal(object)  # DownloadSummary
+
+    def __init__(
+        self,
+        config: AppConfig,
+        results: Sequence,
+        dest_dir: str,
+        parent=None,
+    ) -> None:
+        super().__init__(config, parent)
+        self.results = list(results)
+        self.dest_dir = dest_dir
+
+    def run(self) -> None:
+        service = self._build_service()
+        try:
+            summary: DownloadSummary = self._run_coro(
+                service.download_search_results(
+                    results=self.results,
+                    dest_dir=self.dest_dir,
+                    cancel_event=self.cancel_event,
                 )
             )
             self.finished_summary.emit(summary)

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence
 
 from telethon import TelegramClient, errors
+from telethon.tl.types import InputMessagesFilterDocument
 
 from src.calibre_service import CalibreCatalog, CalibreService, normalize_text
 from src.config import AppConfig, ChannelConfig
@@ -28,6 +29,7 @@ from src.state import ImportedRecord, StateRepository
 __all__ = [
     "AdaptiveConcurrencyLimiter",
     "DownloadSummary",
+    "GlobalSearchResult",
     "ScannedFileItem",
     "TelegramService",
     "compute_jittered_interval",
@@ -117,6 +119,20 @@ class ScannedFileItem:
     status: str  # "imported" | "duplicate" | "downloaded_local" | "pending" | "ignored"
     status_detail: str
     selected_by_default: bool
+
+
+@dataclass
+class GlobalSearchResult:
+    """Resultado de busca global por palavras em um canal assinado."""
+
+    channel_id: int
+    channel_name: str
+    message_id: int
+    date_local: str
+    date_iso: str
+    filename: str
+    ext: str
+    file_size: int
 
 
 class TelegramService:
@@ -235,6 +251,231 @@ class TelegramService:
             return 1
         finally:
             await self._safe_disconnect(client)
+
+    async def search_files_across_channels(
+        self,
+        query: str,
+        limit_per_channel: int = 30,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> List[GlobalSearchResult]:
+        """Busca arquivos cujo nome contenha as palavras em todos os canais assinados."""
+        clean_query = (query or "").strip()
+        if not clean_query:
+            return []
+
+        tokens = [t for t in normalize_text(clean_query).split() if t]
+        results: List[GlobalSearchResult] = []
+        limit = max(1, int(limit_per_channel))
+
+        self._emit(
+            f"[BUSCA GLOBAL] Procurando por '{clean_query}' em todos os canais assinados..."
+        )
+        client = self._create_client()
+        try:
+            await client.start()
+            dialogs = []
+            async for dialog in client.iter_dialogs():
+                if cancel_event and cancel_event.is_set():
+                    self._emit("[BUSCA GLOBAL] Cancelada pelo usuário.")
+                    return results
+                if dialog.is_channel or dialog.is_group:
+                    dialogs.append(dialog)
+
+            total_ch = len(dialogs)
+            self._emit(f"[BUSCA GLOBAL] {total_ch} canal(is)/grupo(s) para pesquisar.")
+
+            for idx, dialog in enumerate(dialogs, start=1):
+                if cancel_event and cancel_event.is_set():
+                    self._emit("[BUSCA GLOBAL] Cancelada pelo usuário.")
+                    break
+                ch_name = str(dialog.name or dialog.title or dialog.id)
+                self._emit_progress(
+                    idx,
+                    total_ch,
+                    f"Buscando ({idx}/{total_ch}): {ch_name}",
+                )
+                try:
+                    async for message in client.iter_messages(
+                        dialog.entity,
+                        search=clean_query,
+                        filter=InputMessagesFilterDocument(),
+                        limit=limit,
+                    ):
+                        if cancel_event and cancel_event.is_set():
+                            break
+                        doc_info = self._extract_document_info(message)
+                        if not doc_info:
+                            continue
+                        filename, ext, file_size = doc_info
+                        if not filename:
+                            continue
+                        fname_norm = normalize_text(filename)
+                        if tokens and not all(tok in fname_norm for tok in tokens):
+                            continue
+                        date_local, date_iso = self._format_local_date(
+                            getattr(message, "date", None)
+                        )
+                        results.append(
+                            GlobalSearchResult(
+                                channel_id=int(dialog.id),
+                                channel_name=ch_name,
+                                message_id=int(message.id),
+                                date_local=date_local,
+                                date_iso=date_iso,
+                                filename=filename,
+                                ext=ext,
+                                file_size=file_size,
+                            )
+                        )
+                except errors.FloodWaitError as exc:
+                    self._emit(
+                        f"[BUSCA GLOBAL] FloodWait ({exc.seconds}s) em '{ch_name}' — pulando canal."
+                    )
+                except Exception as exc:
+                    self._emit(
+                        f"[BUSCA GLOBAL] Aviso ao pesquisar em '{ch_name}': {exc}"
+                    )
+
+            self._emit(
+                f"[BUSCA GLOBAL] Concluída! {len(results)} arquivo(s) encontrado(s)."
+            )
+            return results
+        except asyncio.CancelledError:
+            self._emit("[BUSCA GLOBAL] Interrompida imediatamente pelo usuário.")
+            return results
+        finally:
+            await self._safe_disconnect(client)
+
+    async def download_search_results(
+        self,
+        results: Sequence[GlobalSearchResult],
+        dest_dir: str,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> DownloadSummary:
+        """Baixa os resultados selecionados da busca global para dest_dir."""
+        summary = DownloadSummary()
+        items = list(results)
+        if not items:
+            self._emit("[BUSCA GLOBAL] Nenhum arquivo selecionado para download.")
+            return summary
+
+        os.makedirs(dest_dir, exist_ok=True)
+        total = len(items)
+        self._emit(
+            f"[BUSCA GLOBAL] Baixando {total} arquivo(s) selecionado(s) para '{dest_dir}'..."
+        )
+        client = self._create_client()
+        entity_cache: dict[int, object] = {}
+        try:
+            await client.start()
+            for idx, item in enumerate(items, start=1):
+                if cancel_event and cancel_event.is_set():
+                    summary.cancelled = True
+                    self._emit("[BUSCA GLOBAL] Download cancelado pelo usuário.")
+                    break
+                summary.total_seen += 1
+                safe_name = sanitize_filename(
+                    item.filename, fallback=f"msg_{item.message_id}{item.ext}"
+                )
+                ok_space, free_bytes = has_enough_disk_space(dest_dir, item.file_size)
+                if not ok_space:
+                    self._emit(
+                        f"[{item.channel_name}] [ESPAÇO INSUFICIENTE] '{safe_name}': "
+                        f"precisa {format_bytes(item.file_size)}, livre {format_bytes(free_bytes)}."
+                    )
+                    summary.errors_count += 1
+                    continue
+
+                if item.channel_id not in entity_cache:
+                    entity_cache[item.channel_id] = await client.get_entity(
+                        item.channel_id
+                    )
+                entity = entity_cache[item.channel_id]
+                message = await client.get_messages(entity, ids=item.message_id)
+                if not message:
+                    self._emit(
+                        f"[{item.channel_name}] [AVISO] Mensagem ID {item.message_id} não encontrada."
+                    )
+                    summary.errors_count += 1
+                    continue
+
+                target_path = os.path.join(dest_dir, safe_name)
+                part_path = f"{target_path}.part"
+                for p in (part_path, target_path):
+                    if os.path.exists(p):
+                        try:
+                            os.remove(p)
+                        except OSError:
+                            pass
+
+                self._emit(
+                    f"[{item.channel_name}] ({idx}/{total}) Baixando '{safe_name}'..."
+                )
+                progress_cb = self._make_download_progress_cb(
+                    f"[{item.channel_name}] {idx}/{total} {safe_name}"
+                )
+                download_completed = False
+                path: Optional[str] = None
+                while True:
+                    try:
+                        tmp_path = await message.download_media(
+                            file=part_path, progress_callback=progress_cb
+                        )
+                        if tmp_path and os.path.exists(tmp_path):
+                            os.replace(tmp_path, target_path)
+                            path = target_path
+                        download_completed = True
+                        break
+                    except asyncio.CancelledError:
+                        summary.cancelled = True
+                        if not download_completed and os.path.exists(part_path):
+                            try:
+                                os.remove(part_path)
+                            except OSError:
+                                pass
+                        raise
+                    except errors.FloodWaitError as exc:
+                        self._emit(
+                            f"[BUSCA GLOBAL] FloodWait: aguardando {exc.seconds}s (+5s)..."
+                        )
+                        await self._cancellable_sleep(exc.seconds + 5, cancel_event)
+                        if cancel_event and cancel_event.is_set():
+                            summary.cancelled = True
+                            break
+
+                if summary.cancelled:
+                    break
+                if path:
+                    summary.downloaded += 1
+                    summary.last_downloaded_id = item.message_id
+                    self._emit(f"[{item.channel_name}] Salvo em '{path}'.")
+                else:
+                    summary.errors_count += 1
+                    self._emit(
+                        f"[{item.channel_name}] [ERRO] Falha ao baixar '{safe_name}'."
+                    )
+
+                if idx < total and self.config.global_download_interval > 0:
+                    wait_s = compute_jittered_interval(
+                        self.config.global_download_interval,
+                        self.config.interval_jitter_percent,
+                    )
+                    await self._cancellable_sleep(wait_s, cancel_event)
+
+            self._emit(
+                f"[BUSCA GLOBAL] Download finalizado! Selecionados: {total} | "
+                f"Baixados: {summary.downloaded} | Erros: {summary.errors_count}"
+            )
+        except asyncio.CancelledError:
+            summary.cancelled = True
+            self._emit("[BUSCA GLOBAL] Download interrompido imediatamente.")
+        except Exception as exc:
+            self._emit(f"[BUSCA GLOBAL] Erro no download: {exc}")
+            summary.errors_count += 1
+        finally:
+            await self._safe_disconnect(client)
+
+        return summary
 
     @staticmethod
     def _extract_document_info(message) -> Optional[tuple[str, str, int]]:
