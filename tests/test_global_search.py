@@ -152,6 +152,77 @@ def test_search_files_across_channels_and_download(tmp_path, monkeypatch):
     assert asyncio.run(svc.download_search_results([results[0]], dest_dir)).cancelled is True
 
 
+def test_download_search_results_parallel_and_flood_fallback(tmp_path, monkeypatch):
+    from telethon import errors
+
+    logs: list[str] = []
+    in_flight = 0
+    peak = 0
+    raised = False
+
+    class _ParMsg:
+        def __init__(self, msg_id: int, filename: str, flood: bool = False):
+            self.id = msg_id
+            self.flood = flood
+
+        async def download_media(self, file: str, progress_callback=None):
+            nonlocal in_flight, peak, raised
+            in_flight += 1
+            peak = max(peak, in_flight)
+            try:
+                await asyncio.sleep(0.04)
+                if self.flood and not raised:
+                    raised = True
+                    raise errors.FloodWaitError(request=None, capture=0)
+                os.makedirs(os.path.dirname(file), exist_ok=True)
+                with open(file, "wb") as fh:
+                    fh.write(b"ok")
+                return file
+            finally:
+                in_flight -= 1
+
+    m1 = _ParMsg(1, "a.epub", flood=False)
+    m2 = _ParMsg(2, "b.epub", flood=True)
+    m3 = _ParMsg(3, "c.epub", flood=False)
+
+    class _Client:
+        async def start(self):
+            pass
+
+        async def disconnect(self):
+            pass
+
+        async def get_entity(self, cid):
+            return cid
+
+        async def get_messages(self, entity, ids=None):
+            return [m1, m2, m3]
+
+    cfg = AppConfig(
+        api_id=1,
+        api_hash="x",
+        database_file=str(tmp_path / "gs_par.db"),
+        global_download_interval=0,
+        interval_jitter_percent=0,
+        max_concurrent_downloads=2,
+        base_dir=str(tmp_path),
+    )
+    svc = TelegramService(cfg, log_callback=logs.append)
+    monkeypatch.setattr(svc, "_create_client", lambda: _Client())
+    monkeypatch.setattr(svc, "_cancellable_sleep", lambda *a, **kw: asyncio.sleep(0))
+
+    items = [
+        GlobalSearchResult(-1001, "C", 1, "", "", "a.epub", ".epub", 10),
+        GlobalSearchResult(-1001, "C", 2, "", "", "b.epub", ".epub", 10),
+        GlobalSearchResult(-1001, "C", 3, "", "", "c.epub", ".epub", 10),
+    ]
+    summary = asyncio.run(svc.download_search_results(items, str(tmp_path / "out")))
+    assert summary.downloaded == 3
+    assert peak == 2
+    assert raised is True
+    assert any("[AUTO-LIMIT]" in line for line in logs)
+
+
 def test_search_tab_and_workers(tmp_path, monkeypatch):
     _ensure_app()
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **kw: QMessageBox.StandardButton.Ok)
