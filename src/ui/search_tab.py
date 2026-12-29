@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 
 from src.file_utils import format_bytes
 from src.telegram_service import GlobalSearchResult
+from src.ui.table_utils import enable_cell_copy_menu
 
 
 class _SortableItem(QTableWidgetItem):
@@ -140,6 +141,7 @@ class SearchTab(QWidget):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        enable_cell_copy_menu(self.table)
         layout.addWidget(self.table, 1)
 
         # --- Ações ---

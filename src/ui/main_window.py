@@ -634,6 +634,7 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _on_search_download_finished(self, summary: DownloadSummary) -> None:
+        self._refresh_history(*self.history_tab.current_filters())
         self.search_tab.status_label.setText(
             f"Download concluído! Baixados: {summary.downloaded} | Erros: {summary.errors_count}"
         )

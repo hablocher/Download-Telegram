@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 from src.config import ChannelConfig
 from src.database import ImportedRecord
 from src.file_utils import format_bytes
+from src.ui.table_utils import enable_cell_copy_menu
 
 _STATUS_DISPLAY: Dict[str, tuple[str, str]] = {
     "imported": ("Importado", "#a6e3a1"),
@@ -105,6 +106,7 @@ class HistoryTab(QWidget):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        enable_cell_copy_menu(self.table)
         layout.addWidget(self.table, 1)
 
     def set_channels(self, channels: List[ChannelConfig]) -> None:

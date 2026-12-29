@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 from src.config import AppConfig, ChannelConfig
 from src.state import StateRepository
 from src.telegram_service import DownloadSummary
+from src.ui.table_utils import enable_cell_copy_menu
 
 
 def _make_stat_card(title: str) -> tuple[QFrame, QLabel]:
@@ -172,6 +173,7 @@ class DownloadTab(QWidget):
         for col in (2, 3, 4, 5):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         ch_status_layout.addWidget(self.channel_status_table)
+        enable_cell_copy_menu(self.channel_status_table)
         layout.addWidget(ch_status_group, 1)
 
         self._status_rows: dict[int, int] = {}

@@ -490,6 +490,22 @@ class TelegramService:
                 if path:
                     summary.downloaded += 1
                     summary.last_downloaded_id = item.message_id
+                    actual_size = item.file_size or (
+                        os.path.getsize(path) if os.path.exists(path) else 0
+                    )
+                    self.state.log_imported_record(
+                        ImportedRecord(
+                            channel_id=item.channel_id,
+                            message_id=item.message_id,
+                            filename=safe_name,
+                            file_size=actual_size,
+                            message_date=item.date_iso,
+                            status="downloaded_only",
+                            details=f"Salvo em {path}",
+                            ext=item.ext,
+                            source="global_search",
+                        )
+                    )
                     self._emit(f"[{item.channel_name}] Salvo em '{path}'.")
                 else:
                     summary.errors_count += 1

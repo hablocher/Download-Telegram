@@ -36,6 +36,7 @@ from src.config import (
     EXTENSION_CATEGORIES,
     KNOWN_EXTENSIONS,
 )
+from src.ui.table_utils import enable_cell_copy_menu
 
 
 class ChannelConfigDialog(QDialog):
@@ -330,6 +331,7 @@ class AddChannelDialog(QDialog):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        enable_cell_copy_menu(self.table)
         layout.addWidget(self.table, 1)
 
         self.count_label = QLabel()
@@ -450,6 +452,7 @@ class ChannelsTab(QWidget):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        enable_cell_copy_menu(self.table)
         layout.addWidget(self.table, 1)
 
     def set_channels(self, channels: List[ChannelConfig], base_config: AppConfig) -> None:

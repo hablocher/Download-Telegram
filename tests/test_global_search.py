@@ -126,6 +126,11 @@ def test_search_files_across_channels_and_download(tmp_path, monkeypatch):
     assert os.path.exists(os.path.join(dest_dir, "Duna - Frank Herbert.epub"))
     assert os.path.exists(os.path.join(dest_dir, "Duna Parte 2.mkv"))
 
+    # Confirma que os downloads da busca global foram registrados no histórico SQLite
+    hist = svc.state.query_imported_files()
+    assert len(hist) == 2
+    assert all(r.source == "global_search" for r in hist)
+
     # Casos extras: lista vazia, espaço insuficiente e mensagem inexistente
     assert asyncio.run(svc.download_search_results([], dest_dir)).downloaded == 0
     monkeypatch.setattr("src.telegram_service.has_enough_disk_space", lambda *a, **kw: (False, 10))

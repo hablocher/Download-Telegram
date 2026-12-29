@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
 
 from src.config import ChannelConfig
 from src.telegram_service import ScannedFileItem
+from src.ui.table_utils import enable_cell_copy_menu
 
 _STATUS_META: Dict[str, tuple[str, str]] = {
     "pending": ("Não importado", "#f9e2af"),
@@ -172,6 +173,7 @@ class ScanTab(QWidget):
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
 
+        enable_cell_copy_menu(self.table)
         layout.addWidget(self.table, 1)
 
         # --- Barra de ações de seleção e importação ---
