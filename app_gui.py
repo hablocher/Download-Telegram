@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from src.config import ConfigRepository, DEFAULT_CONFIG_FILENAME
 from src.ui.main_window import MainWindow
+from src.ui.single_instance import SingleInstanceGuard
 from src.ui.styles import APP_STYLESHEET
 
 
@@ -24,6 +25,10 @@ def main() -> int:
     app.setApplicationName("Telegram → Calibre Downloader")
     app.setStyleSheet(APP_STYLESHEET)
 
+    guard = SingleInstanceGuard(parent=app)
+    if not guard.try_acquire():
+        return 0
+
     base_dir = _get_base_dir()
     config_path = os.path.join(base_dir, DEFAULT_CONFIG_FILENAME)
     config_repo = ConfigRepository(config_path)
@@ -31,6 +36,7 @@ def main() -> int:
     try:
         window = MainWindow(config_repo)
     except Exception as exc:
+        guard.release()
         QMessageBox.critical(
             None,
             "Erro ao iniciar",
@@ -38,6 +44,8 @@ def main() -> int:
         )
         return 1
 
+    guard.set_activate_callback(window._restore_from_tray)
+    app.aboutToQuit.connect(guard.release)
     window.show()
     return app.exec()
 
