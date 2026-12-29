@@ -15,6 +15,9 @@ auto_check_enabled = false
 auto_check_interval_minutes = 30
 minimize_to_tray = true
 
+[search]
+history_limit = 30
+
 [calibre]
 calibredb_path = calibredb
 ebook_meta_path = ebook-meta

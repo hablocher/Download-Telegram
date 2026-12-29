@@ -135,6 +135,12 @@ class StateDatabase:
                     FOREIGN KEY (scan_id) REFERENCES period_scans (id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS search_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    query TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    searched_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS channels (
                     channel_id INTEGER PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -544,6 +550,39 @@ class StateDatabase:
                 (int(keep_last),),
             )
             return int(cur.rowcount or 0)
+
+    # --- search_history ---
+
+    def record_search_query(self, query: str, keep_last: int = 30) -> None:
+        clean = (query or "").strip()
+        if not clean:
+            return
+        now = self._now_iso()
+        limit = max(1, int(keep_last))
+        with self._write_lock, self._connect() as conn:
+            # Remove e reinsere para garantir novo id crescente e mover ao topo
+            conn.execute("DELETE FROM search_history WHERE query = ?", (clean,))
+            conn.execute(
+                "INSERT INTO search_history (query, searched_at) VALUES (?, ?)",
+                (clean, now),
+            )
+            conn.execute(
+                """
+                DELETE FROM search_history
+                WHERE id NOT IN (
+                    SELECT id FROM search_history ORDER BY searched_at DESC, id DESC LIMIT ?
+                )
+                """,
+                (limit,),
+            )
+
+    def list_search_history(self, limit: int = 30) -> List[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT query FROM search_history ORDER BY searched_at DESC, id DESC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [str(row["query"]) for row in rows]
 
     # --- channels ---
 

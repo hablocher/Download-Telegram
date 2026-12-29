@@ -165,6 +165,12 @@ class StateRepository:
             channel_id=channel_id, status=status, search=search, limit=limit
         )
 
+    def record_search_query(self, query: str, keep_last: int = 30) -> None:
+        self.db.record_search_query(query, keep_last=keep_last)
+
+    def list_search_history(self, limit: int = 30) -> list[str]:
+        return self.db.list_search_history(limit=limit)
+
     def find_imported_status(self, message_id: int) -> Optional[str]:
         record = self.db.get_imported_by_ids(
             [message_id], channel_id=self.channel_id

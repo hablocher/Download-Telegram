@@ -145,6 +145,10 @@ class SettingsTab(QWidget):
         )
         sched_form.addRow("", self.check_on_startup_check)
 
+        self.search_history_limit_spin = QSpinBox()
+        self.search_history_limit_spin.setRange(1, 200)
+        sched_form.addRow("Últimas buscas salvas (dropdown):", self.search_history_limit_spin)
+
         form_container.addWidget(sched_group)
 
         # --- Grupo Calibre ---
@@ -220,6 +224,7 @@ class SettingsTab(QWidget):
         )
         self.minimize_to_tray_check.setChecked(config.minimize_to_tray)
         self.check_on_startup_check.setChecked(config.check_on_startup)
+        self.search_history_limit_spin.setValue(max(1, config.search_history_limit))
         self.calibredb_edit.setText(config.calibredb_path)
         self.ebook_meta_edit.setText(config.ebook_meta_path)
 
@@ -244,6 +249,7 @@ class SettingsTab(QWidget):
             auto_check_interval_minutes=self.auto_check_interval_spin.value(),
             minimize_to_tray=self.minimize_to_tray_check.isChecked(),
             check_on_startup=self.check_on_startup_check.isChecked(),
+            search_history_limit=self.search_history_limit_spin.value(),
             calibredb_path=self.calibredb_edit.text().strip() or "calibredb",
             ebook_meta_path=self.ebook_meta_edit.text().strip() or "ebook-meta",
             base_dir=self._current_config.base_dir,

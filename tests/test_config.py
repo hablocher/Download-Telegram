@@ -53,6 +53,7 @@ def test_validate_catches_invalid_fields():
         max_downloads_per_session=-1,
         max_concurrent_downloads=0,
         auto_check_interval_minutes=0,
+        search_history_limit=0,
     )
     errors = cfg.validate()
-    assert len(errors) == 9
+    assert len(errors) == 10

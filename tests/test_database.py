@@ -96,3 +96,12 @@ def test_sqlite_migration_and_queries(tmp_path):
     assert len(found) == 1
     assert found[0].message_id == 177002
     assert db.query_imported_files(status="error") == []
+
+    # Testa histórico de buscas (deduplicação + retenção)
+    db.record_search_query("duna", keep_last=3)
+    db.record_search_query("matrix", keep_last=3)
+    db.record_search_query("batman", keep_last=3)
+    db.record_search_query("DUNA", keep_last=3)  # move para o topo sem duplicar
+    assert db.list_search_history(limit=3) == ["DUNA", "batman", "matrix"]
+    db.record_search_query("tolkien", keep_last=3)
+    assert db.list_search_history(limit=3) == ["tolkien", "DUNA", "batman"]

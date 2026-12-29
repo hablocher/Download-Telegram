@@ -158,6 +158,10 @@ def test_search_tab_and_workers(tmp_path, monkeypatch):
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(tmp_path))
 
     tab = SearchTab()
+    tab.set_search_history(["duna", "matrix"])
+    assert tab.query_combo.count() == 2
+    assert tab.query_combo.itemText(0) == "duna"
+    tab.query_combo.setCurrentText("")
     tab._on_search_clicked()  # query vazia
     tab._on_browse_dest()
     assert tab.dest_dir_edit.text() == str(tmp_path)

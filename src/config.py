@@ -80,6 +80,7 @@ class AppConfig:
     auto_check_interval_minutes: int = 30
     minimize_to_tray: bool = True
     check_on_startup: bool = False
+    search_history_limit: int = 30
 
     # Calibre
     calibre_library_path: str = ""
@@ -156,6 +157,8 @@ class AppConfig:
             errors.append("Downloads simultâneos deve ser ao menos 1.")
         if self.auto_check_interval_minutes < 1:
             errors.append("Intervalo de verificação automática deve ser ao menos 1 minuto.")
+        if self.search_history_limit < 1:
+            errors.append("Limite do histórico de buscas deve ser ao menos 1.")
         return errors
 
 
@@ -218,6 +221,7 @@ class ChannelConfig:
             auto_check_interval_minutes=base.auto_check_interval_minutes,
             minimize_to_tray=base.minimize_to_tray,
             check_on_startup=base.check_on_startup,
+            search_history_limit=base.search_history_limit,
             calibre_library_path=(
                 self.calibre_library_path if self.import_to_calibre else ""
             ),
@@ -317,6 +321,9 @@ class ConfigRepository:
             check_on_startup=parser.getboolean(
                 "scheduler", "check_on_startup", fallback=False
             ),
+            search_history_limit=parser.getint(
+                "search", "history_limit", fallback=30
+            ),
             calibre_library_path=parser.get(
                 "calibre", "library_path", fallback=""
             ).strip(),
@@ -355,6 +362,9 @@ class ConfigRepository:
             ),
             "minimize_to_tray": "true" if config.minimize_to_tray else "false",
             "check_on_startup": "true" if config.check_on_startup else "false",
+        }
+        parser["search"] = {
+            "history_limit": str(max(1, config.search_history_limit)),
         }
         parser["calibre"] = {
             "calibredb_path": config.calibredb_path.strip() or "calibredb",

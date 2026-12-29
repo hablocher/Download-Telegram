@@ -93,6 +93,11 @@ class MainWindow(QMainWindow):
             self._make_state_repo().db.get_state("global_search_dest_dir") or ""
         )
         self.search_tab = SearchTab(default_dest_dir=saved_search_dir)
+        self.search_tab.set_search_history(
+            self._make_state_repo().list_search_history(
+                limit=self.config.search_history_limit
+            )
+        )
         self.history_tab = HistoryTab()
         self.channels_tab = ChannelsTab(self.config)
         self.settings_tab = SettingsTab(self.config)
@@ -592,6 +597,11 @@ class MainWindow(QMainWindow):
             return
         if not self._validate_current_config():
             return
+        state = self._make_state_repo()
+        state.record_search_query(query, keep_last=self.config.search_history_limit)
+        self.search_tab.set_search_history(
+            state.list_search_history(limit=self.config.search_history_limit)
+        )
         self.append_log(
             f"=== Buscando '{query}' em todos os canais assinados (máx {limit_per_channel}/canal) ==="
         )

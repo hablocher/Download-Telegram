@@ -7,6 +7,7 @@ from typing import List, Set, Tuple
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -70,10 +71,15 @@ class SearchTab(QWidget):
         search_row.setSpacing(8)
 
         search_row.addWidget(QLabel("Palavras:"))
-        self.query_edit = QLineEdit()
-        self.query_edit.setPlaceholderText("Ex: Duna epub  ou  Matrix 1080p")
-        self.query_edit.returnPressed.connect(self._on_search_clicked)
-        search_row.addWidget(self.query_edit, 1)
+        self.query_combo = QComboBox()
+        self.query_combo.setEditable(True)
+        self.query_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.query_combo.setMinimumWidth(260)
+        line_edit = self.query_combo.lineEdit()
+        if line_edit is not None:
+            line_edit.setPlaceholderText("Ex: Duna epub  ou  Matrix 1080p")
+            line_edit.returnPressed.connect(self._on_search_clicked)
+        search_row.addWidget(self.query_combo, 1)
 
         search_row.addWidget(QLabel("Máx. resultados:"))
         self.limit_spin = QSpinBox()
@@ -164,6 +170,14 @@ class SearchTab(QWidget):
         actions.addWidget(self.download_btn)
         layout.addLayout(actions)
 
+    def set_search_history(self, queries: List[str]) -> None:
+        current_text = self.query_combo.currentText()
+        self.query_combo.blockSignals(True)
+        self.query_combo.clear()
+        self.query_combo.addItems(queries)
+        self.query_combo.setCurrentText(current_text)
+        self.query_combo.blockSignals(False)
+
     def set_dest_dir(self, path: str) -> None:
         self.dest_dir_edit.setText(path)
 
@@ -176,7 +190,7 @@ class SearchTab(QWidget):
             self.dest_dir_changed.emit(folder)
 
     def _on_search_clicked(self) -> None:
-        query = self.query_edit.text().strip()
+        query = self.query_combo.currentText().strip()
         if not query:
             QMessageBox.warning(
                 self, "Busca Global", "Digite ao menos uma palavra para buscar."
