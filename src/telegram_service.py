@@ -255,10 +255,14 @@ class TelegramService:
     async def search_files_across_channels(
         self,
         query: str,
-        limit_per_channel: int = 30,
+        limit_per_channel: int = 100,
         cancel_event: Optional[threading.Event] = None,
     ) -> List[GlobalSearchResult]:
-        """Busca arquivos cujo nome contenha as palavras em todos os canais assinados."""
+        """Busca arquivos em todos os canais usando messages.searchGlobal (entity=None).
+
+        É o mesmo RPC do cliente oficial do Telegram: muito mais rápido e muito
+        mais seguro contra FloodWait do que iterar canal por canal.
+        """
         clean_query = (query or "").strip()
         if not clean_query:
             return []
@@ -268,105 +272,93 @@ class TelegramService:
         limit = max(1, int(limit_per_channel))
 
         self._emit(
-            f"[BUSCA GLOBAL] Procurando por '{clean_query}' em todos os canais assinados..."
+            f"[BUSCA GLOBAL] Pesquisando '{clean_query}' via searchGlobal "
+            f"(limite: {limit} resultado(s))..."
         )
         client = self._create_client()
         try:
             await client.start()
-            dialogs = []
-            async for dialog in client.iter_dialogs():
-                if cancel_event and cancel_event.is_set():
-                    self._emit("[BUSCA GLOBAL] Cancelada pelo usuário.")
-                    return results
-                if dialog.is_channel or dialog.is_group:
-                    dialogs.append(dialog)
+            for attempt in range(2):
+                try:
+                    seen_count = 0
+                    async for message in client.iter_messages(
+                        None,
+                        search=clean_query,
+                        filter=InputMessagesFilterDocument(),
+                        limit=limit,
+                    ):
+                        if cancel_event and cancel_event.is_set():
+                            self._emit("[BUSCA GLOBAL] Cancelada pelo usuário.")
+                            break
+                        seen_count += 1
+                        if seen_count % 25 == 0:
+                            self._emit_progress(
+                                seen_count,
+                                limit,
+                                f"Processando resultados ({len(results)} encontrado(s))...",
+                            )
 
-            total_ch = len(dialogs)
-            base_search_delay = max(
-                0.4, min(1.5, float(self.config.global_download_interval) * 0.25)
-            )
-            jitter_pct = max(0, min(90, int(self.config.interval_jitter_percent)))
-            self._emit(
-                f"[BUSCA GLOBAL] {total_ch} canal(is)/grupo(s) para pesquisar "
-                f"(pausa anti-flood: ~{base_search_delay:.1f}s ±{jitter_pct}% entre canais)."
-            )
-
-            for idx, dialog in enumerate(dialogs, start=1):
-                if cancel_event and cancel_event.is_set():
-                    self._emit("[BUSCA GLOBAL] Cancelada pelo usuário.")
-                    break
-                ch_name = str(dialog.name or dialog.title or dialog.id)
-                self._emit_progress(
-                    idx,
-                    total_ch,
-                    f"Buscando ({idx}/{total_ch}): {ch_name}",
-                )
-                stop_search = False
-                for attempt in range(2):
-                    try:
-                        async for message in client.iter_messages(
-                            dialog.entity,
-                            search=clean_query,
-                            filter=InputMessagesFilterDocument(),
-                            limit=limit,
-                        ):
-                            if cancel_event and cancel_event.is_set():
-                                break
-                            doc_info = self._extract_document_info(message)
-                            if not doc_info:
-                                continue
-                            filename, ext, file_size = doc_info
-                            if not filename:
-                                continue
-                            fname_norm = normalize_text(filename)
-                            if tokens and not all(tok in fname_norm for tok in tokens):
-                                continue
-                            date_local, date_iso = self._format_local_date(
-                                getattr(message, "date", None)
-                            )
-                            results.append(
-                                GlobalSearchResult(
-                                    channel_id=int(dialog.id),
-                                    channel_name=ch_name,
-                                    message_id=int(message.id),
-                                    date_local=date_local,
-                                    date_iso=date_iso,
-                                    filename=filename,
-                                    ext=ext,
-                                    file_size=file_size,
-                                )
-                            )
-                        break
-                    except errors.FloodWaitError as exc:
-                        if exc.seconds <= 30 and attempt == 0:
-                            wait_s = exc.seconds + 2
-                            self._emit(
-                                f"[BUSCA GLOBAL] FloodWait ({exc.seconds}s) em '{ch_name}' — "
-                                f"aguardando {wait_s}s e tentando novamente..."
-                            )
-                            await self._cancellable_sleep(wait_s, cancel_event)
-                            if cancel_event and cancel_event.is_set():
-                                stop_search = True
-                                break
+                        # Mantém apenas canais e grupos (ignora conversas privadas)
+                        is_ch_or_grp = bool(
+                            getattr(message, "is_channel", False)
+                            or getattr(message, "is_group", False)
+                        )
+                        if not is_ch_or_grp:
                             continue
-                        self._emit(
-                            f"[BUSCA GLOBAL] FloodWait prolongado ({exc.seconds}s) em '{ch_name}' — "
-                            "interrompendo busca para proteger a conta."
-                        )
-                        stop_search = True
-                        break
-                    except Exception as exc:
-                        self._emit(
-                            f"[BUSCA GLOBAL] Aviso ao pesquisar em '{ch_name}': {exc}"
-                        )
-                        break
 
-                if stop_search:
+                        doc_info = self._extract_document_info(message)
+                        if not doc_info:
+                            continue
+                        filename, ext, file_size = doc_info
+                        if not filename:
+                            continue
+                        fname_norm = normalize_text(filename)
+                        if tokens and not all(tok in fname_norm for tok in tokens):
+                            continue
+
+                        chat = getattr(message, "chat", None)
+                        ch_id = int(
+                            getattr(message, "chat_id", None)
+                            or getattr(chat, "id", 0)
+                            or 0
+                        )
+                        ch_name = str(
+                            getattr(chat, "title", None)
+                            or getattr(chat, "name", None)
+                            or ch_id
+                        )
+                        date_local, date_iso = self._format_local_date(
+                            getattr(message, "date", None)
+                        )
+                        results.append(
+                            GlobalSearchResult(
+                                channel_id=ch_id,
+                                channel_name=ch_name,
+                                message_id=int(message.id),
+                                date_local=date_local,
+                                date_iso=date_iso,
+                                filename=filename,
+                                ext=ext,
+                                file_size=file_size,
+                            )
+                        )
                     break
-
-                if idx < total_ch and not (cancel_event and cancel_event.is_set()):
-                    pause_s = compute_jittered_interval(base_search_delay, jitter_pct)
-                    await self._cancellable_sleep(pause_s, cancel_event)
+                except errors.FloodWaitError as exc:
+                    if exc.seconds <= 30 and attempt == 0:
+                        wait_s = exc.seconds + 2
+                        self._emit(
+                            f"[BUSCA GLOBAL] FloodWait ({exc.seconds}s) — "
+                            f"aguardando {wait_s}s e tentando novamente..."
+                        )
+                        await self._cancellable_sleep(wait_s, cancel_event)
+                        if cancel_event and cancel_event.is_set():
+                            break
+                        continue
+                    self._emit(
+                        f"[BUSCA GLOBAL] FloodWait prolongado ({exc.seconds}s) — "
+                        "busca interrompida para proteger a conta."
+                    )
+                    break
 
             self._emit(
                 f"[BUSCA GLOBAL] Concluída! {len(results)} arquivo(s) encontrado(s)."

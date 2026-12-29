@@ -34,10 +34,22 @@ class _FakeDoc:
 
 
 class _FakeMessage:
-    def __init__(self, msg_id: int, filename: str, size: int = 128) -> None:
+    def __init__(
+        self,
+        msg_id: int,
+        filename: str,
+        size: int = 128,
+        chat_id: int = -1001,
+        chat_title: str = "Canal A",
+        is_channel: bool = True,
+    ) -> None:
         self.id = msg_id
         self.date = datetime.datetime(2026, 12, 20, 12, 0, tzinfo=datetime.timezone.utc)
         self.media = SimpleNamespace(document=_FakeDoc(filename, size=size))
+        self.chat_id = chat_id
+        self.chat = SimpleNamespace(id=chat_id, title=chat_title)
+        self.is_channel = is_channel
+        self.is_group = False
 
     async def download_media(self, file: str, progress_callback=None):
         os.makedirs(os.path.dirname(file), exist_ok=True)
@@ -49,8 +61,8 @@ class _FakeMessage:
 
 
 class _FakeSearchClient:
-    def __init__(self, dialogs, messages_by_ch):
-        self._dialogs = dialogs
+    def __init__(self, all_messages, messages_by_ch):
+        self._all_messages = all_messages
         self._messages_by_ch = messages_by_ch
 
     async def start(self):
@@ -59,15 +71,13 @@ class _FakeSearchClient:
     async def disconnect(self):
         pass
 
-    async def iter_dialogs(self):
-        for d in self._dialogs:
-            yield d
-
     async def get_entity(self, cid):
         return cid
 
     async def iter_messages(self, entity, search=None, filter=None, limit=30):
-        for m in self._messages_by_ch.get(entity, []):
+        # entity=None simula messages.searchGlobal
+        source = self._all_messages if entity is None else self._messages_by_ch.get(entity, [])
+        for m in source[:limit]:
             yield m
 
     async def get_messages(self, entity, ids=None):
@@ -86,28 +96,19 @@ def test_search_files_across_channels_and_download(tmp_path, monkeypatch):
         interval_jitter_percent=0,
         base_dir=str(tmp_path),
     )
-    dialogs = [
-        SimpleNamespace(
-            id=-1001, name="Canal A", title="Canal A", is_channel=True, is_group=False, entity=-1001
-        ),
-        SimpleNamespace(
-            id=-1002, name="Canal B", title="Canal B", is_channel=True, is_group=False, entity=-1002
-        ),
-        SimpleNamespace(
-            id=55, name="DM", title="DM", is_channel=False, is_group=False, entity=55
-        ),
-    ]
+    m1 = _FakeMessage(10, "Duna - Frank Herbert.epub", 500, -1001, "Canal A", True)
+    m2 = _FakeMessage(11, "Outro Livro.epub", 300, -1001, "Canal A", True)
+    m3 = _FakeMessage(20, "Duna Parte 2.mkv", 2000, -1002, "Canal B", True)
+    m_dm = _FakeMessage(30, "Duna DM.pdf", 100, 55, "DM", False)
+
     by_ch = {
-        -1001: [
-            _FakeMessage(10, "Duna - Frank Herbert.epub", 500),
-            _FakeMessage(11, "Outro Livro.epub", 300),
-        ],
-        -1002: [
-            _FakeMessage(20, "Duna Parte 2.mkv", 2000),
-        ],
+        -1001: [m1, m2],
+        -1002: [m3],
     }
     svc = TelegramService(cfg, log_callback=lambda _: None)
-    monkeypatch.setattr(svc, "_create_client", lambda: _FakeSearchClient(dialogs, by_ch))
+    monkeypatch.setattr(
+        svc, "_create_client", lambda: _FakeSearchClient([m1, m2, m3, m_dm], by_ch)
+    )
 
     assert asyncio.run(svc.search_files_across_channels("   ")) == []
 

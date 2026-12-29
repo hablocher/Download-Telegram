@@ -74,10 +74,10 @@ class SearchTab(QWidget):
         self.query_edit.returnPressed.connect(self._on_search_clicked)
         search_row.addWidget(self.query_edit, 1)
 
-        search_row.addWidget(QLabel("Máx/canal:"))
+        search_row.addWidget(QLabel("Máx. resultados:"))
         self.limit_spin = QSpinBox()
-        self.limit_spin.setRange(5, 200)
-        self.limit_spin.setValue(30)
+        self.limit_spin.setRange(10, 500)
+        self.limit_spin.setValue(100)
         search_row.addWidget(self.limit_spin)
 
         self.search_btn = QPushButton("🔍  Buscar")
