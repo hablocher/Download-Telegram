@@ -63,7 +63,7 @@ class _FakeClient:
         for d in self.dialogs:
             yield d
 
-    async def iter_messages(self, entity, offset_id=0, offset_date=None, reverse=False):
+    async def iter_messages(self, entity, offset_id=0, offset_date=None, reverse=False, filter=None):
         if reverse:
             for m in self.messages:
                 if m.id >= offset_id + 1:
@@ -74,6 +74,8 @@ class _FakeClient:
 
     async def get_messages(self, entity, limit=None, ids=None):
         if ids is not None:
+            if isinstance(ids, list):
+                return [self.by_id.get(i) for i in ids]
             return self.by_id.get(ids)
         return self.messages[:limit] if limit else self.messages
 

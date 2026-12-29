@@ -390,8 +390,31 @@ class TelegramService:
         )
         client = self._create_client()
         entity_cache: dict[int, object] = {}
+        prefetched: dict[tuple[int, int], object] = {}
         try:
             await client.start()
+
+            # Pré-busca mensagens em lotes por canal (até 100 IDs por RPC)
+            ids_by_ch: dict[int, list[int]] = {}
+            for item in items:
+                ids_by_ch.setdefault(item.channel_id, []).append(item.message_id)
+            for ch_id, ch_ids in ids_by_ch.items():
+                if cancel_event and cancel_event.is_set():
+                    summary.cancelled = True
+                    break
+                entity = await client.get_entity(ch_id)
+                entity_cache[ch_id] = entity
+                unique_ids = sorted(set(ch_ids))
+                for start in range(0, len(unique_ids), 100):
+                    chunk = unique_ids[start : start + 100]
+                    batch = await client.get_messages(entity, ids=chunk)
+                    if isinstance(batch, list):
+                        for msg in batch:
+                            if msg is not None and hasattr(msg, "id"):
+                                prefetched[(ch_id, int(msg.id))] = msg
+                    elif batch is not None and hasattr(batch, "id"):
+                        prefetched[(ch_id, int(batch.id))] = batch
+
             for idx, item in enumerate(items, start=1):
                 if cancel_event and cancel_event.is_set():
                     summary.cancelled = True
@@ -410,12 +433,7 @@ class TelegramService:
                     summary.errors_count += 1
                     continue
 
-                if item.channel_id not in entity_cache:
-                    entity_cache[item.channel_id] = await client.get_entity(
-                        item.channel_id
-                    )
-                entity = entity_cache[item.channel_id]
-                message = await client.get_messages(entity, ids=item.message_id)
+                message = prefetched.get((item.channel_id, item.message_id))
                 if not message:
                     self._emit(
                         f"[{item.channel_name}] [AVISO] Mensagem ID {item.message_id} não encontrada."
@@ -773,9 +791,11 @@ class TelegramService:
                 if summary.cancelled:
                     break
 
-                await self._cancellable_sleep(
-                    self.config.delay_between_downloads, cancel_event
+                wait_s = compute_jittered_interval(
+                    self.config.delay_between_downloads,
+                    self.config.interval_jitter_percent,
                 )
+                await self._cancellable_sleep(wait_s, cancel_event)
 
             if summary.last_downloaded_id is not None:
                 self._emit(
@@ -1380,7 +1400,10 @@ class TelegramService:
             entity = await client.get_entity(self.config.channel_id)
 
             async for message in client.iter_messages(
-                entity, offset_date=end_dt_utc, reverse=False
+                entity,
+                offset_date=end_dt_utc,
+                reverse=False,
+                filter=InputMessagesFilterDocument(),
             ):
                 if cancel_event and cancel_event.is_set():
                     self._emit("[PERÍODO] Cancelado pelo usuário na etapa de coleta.")
@@ -1634,7 +1657,22 @@ class TelegramService:
             entity = await client.get_entity(self.config.channel_id)
             os.makedirs(self.config.download_path, exist_ok=True)
 
-            # Busca mensagens em lotes para reduzir chamadas à API
+            # Pré-busca mensagens em lotes (até 100 IDs por RPC, como o cliente oficial)
+            messages_by_id: dict[int, object] = {}
+            for start in range(0, len(ids), 100):
+                if cancel_event and cancel_event.is_set():
+                    summary.cancelled = True
+                    self._emit("[IMPORTAÇÃO SELETIVA] Cancelada pelo usuário.")
+                    break
+                chunk = ids[start : start + 100]
+                batch = await client.get_messages(entity, ids=chunk)
+                if isinstance(batch, list):
+                    for msg in batch:
+                        if msg is not None and hasattr(msg, "id"):
+                            messages_by_id[int(msg.id)] = msg
+                elif batch is not None and hasattr(batch, "id"):
+                    messages_by_id[int(batch.id)] = batch
+
             for idx, msg_id in enumerate(ids, start=1):
                 if cancel_event and cancel_event.is_set():
                     summary.cancelled = True
@@ -1643,7 +1681,7 @@ class TelegramService:
 
                 summary.total_seen += 1
                 self._emit_progress(idx, total, f"Processando {idx}/{total} (ID {msg_id})")
-                message = await client.get_messages(entity, ids=msg_id)
+                message = messages_by_id.get(msg_id)
                 if not message:
                     self._emit(f"[AVISO] Mensagem ID {msg_id} não encontrada no canal.")
                     summary.errors_count += 1
@@ -1675,9 +1713,11 @@ class TelegramService:
                     break
 
                 if idx < total:
-                    await self._cancellable_sleep(
-                        self.config.delay_between_downloads, cancel_event
+                    wait_s = compute_jittered_interval(
+                        self.config.delay_between_downloads,
+                        self.config.interval_jitter_percent,
                     )
+                    await self._cancellable_sleep(wait_s, cancel_event)
 
             self._emit(
                 f"\n[IMPORTAÇÃO SELETIVA] Finalizada! Selecionados: {total} | "

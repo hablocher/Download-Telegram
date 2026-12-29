@@ -81,6 +81,9 @@ class _FakeSearchClient:
             yield m
 
     async def get_messages(self, entity, ids=None):
+        if isinstance(ids, list):
+            by_id = {m.id: m for m in self._messages_by_ch.get(entity, [])}
+            return [by_id.get(i) for i in ids]
         for m in self._messages_by_ch.get(entity, []):
             if m.id == ids:
                 return m
