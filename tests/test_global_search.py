@@ -153,11 +153,20 @@ def test_search_tab_and_workers(tmp_path, monkeypatch):
     tab._on_browse_dest()
     assert tab.dest_dir_edit.text() == str(tmp_path)
 
-    r1 = GlobalSearchResult(-1001, "Canal A", 10, "20/12/2026 12:00", "", "Duna.epub", ".epub", 1000)
-    r2 = GlobalSearchResult(-1002, "Canal B", 20, "20/12/2026 12:00", "", "Duna2.mkv", ".mkv", 5000)
+    r1 = GlobalSearchResult(-1001, "Canal A", 10, "20/12/2026 12:00", "2026-12-20T12:00:00", "Duna.epub", ".epub", 1000)
+    r2 = GlobalSearchResult(-1002, "Canal B", 2, "21/12/2026 12:00", "2026-12-21T12:00:00", "Duna2.mkv", ".mkv", 5000)
     tab.set_results([r1, r2])
     assert tab.table.rowCount() == 2
     assert tab.download_btn.isEnabled() is False
+
+    # Ordenação numérica por ID (2 antes de 10, não "10" antes de "2")
+    tab.table.sortItems(2, Qt.SortOrder.AscendingOrder)
+    assert tab.table.item(0, 2).text() == "2"
+    assert tab.table.item(1, 2).text() == "10"
+
+    # Ordenação numérica por Tamanho (5000 antes de 1000)
+    tab.table.sortItems(6, Qt.SortOrder.DescendingOrder)
+    assert tab.table.item(0, 4).text() == "Duna2.mkv"
 
     tab._select_all()
     assert tab.download_btn.isEnabled() is True
@@ -168,7 +177,8 @@ def test_search_tab_and_workers(tmp_path, monkeypatch):
     tab.download_requested.connect(lambda items, dest: emitted_dl.append((items, dest)))
     tab._on_download_clicked()
     assert len(emitted_dl) == 1
-    assert emitted_dl[0][0][0].message_id == 20
+    tab._download_check = True
+    assert emitted_dl[0][0][0].message_id == 10
 
     tab._clear_selection()
     assert len(tab._selected_keys) == 0

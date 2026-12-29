@@ -27,6 +27,22 @@ from src.file_utils import format_bytes
 from src.telegram_service import GlobalSearchResult
 
 
+class _SortableItem(QTableWidgetItem):
+    """QTableWidgetItem que ordena pelo valor real (numérico/data/texto) em vez de string."""
+
+    def __init__(self, text: str, sort_key) -> None:
+        super().__init__(text)
+        self._sort_key = sort_key
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        if isinstance(other, _SortableItem):
+            try:
+                return self._sort_key < other._sort_key
+            except TypeError:
+                pass
+        return super().__lt__(other)
+
+
 class SearchTab(QWidget):
     """Permite buscar arquivos por palavras em todos os canais e baixar os escolhidos."""
 
@@ -112,6 +128,7 @@ class SearchTab(QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSortingEnabled(True)
         self.table.verticalHeader().setVisible(False)
         self.table.itemChanged.connect(self._on_item_changed)
 
@@ -194,11 +211,13 @@ class SearchTab(QWidget):
 
     def _render_table(self) -> None:
         self._updating_table = True
+        was_sorting = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)
         try:
             self.table.setRowCount(len(self._results))
             for row, item in enumerate(self._results):
                 key = (item.channel_id, item.message_id)
-                cb = QTableWidgetItem()
+                cb = _SortableItem("", 1 if key in self._selected_keys else 0)
                 cb.setFlags(
                     Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
                 )
@@ -209,23 +228,32 @@ class SearchTab(QWidget):
                     else Qt.CheckState.Unchecked
                 )
                 self.table.setItem(row, 0, cb)
-                self.table.setItem(row, 1, QTableWidgetItem(item.channel_name))
+                self.table.setItem(
+                    row, 1, _SortableItem(item.channel_name, item.channel_name.lower())
+                )
 
-                id_item = QTableWidgetItem(str(item.message_id))
+                id_item = _SortableItem(str(item.message_id), int(item.message_id))
                 id_item.setTextAlignment(
                     Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                 )
                 self.table.setItem(row, 2, id_item)
-                self.table.setItem(row, 3, QTableWidgetItem(item.date_local))
-                self.table.setItem(row, 4, QTableWidgetItem(item.filename))
-                self.table.setItem(row, 5, QTableWidgetItem(item.ext))
+                self.table.setItem(
+                    row, 3, _SortableItem(item.date_local, item.date_iso or "")
+                )
+                self.table.setItem(
+                    row, 4, _SortableItem(item.filename, item.filename.lower())
+                )
+                self.table.setItem(
+                    row, 5, _SortableItem(item.ext, item.ext.lower())
+                )
 
-                sz_item = QTableWidgetItem(format_bytes(item.file_size))
+                sz_item = _SortableItem(format_bytes(item.file_size), int(item.file_size))
                 sz_item.setTextAlignment(
                     Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                 )
                 self.table.setItem(row, 6, sz_item)
         finally:
+            self.table.setSortingEnabled(was_sorting)
             self._updating_table = False
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:

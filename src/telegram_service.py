@@ -282,7 +282,14 @@ class TelegramService:
                     dialogs.append(dialog)
 
             total_ch = len(dialogs)
-            self._emit(f"[BUSCA GLOBAL] {total_ch} canal(is)/grupo(s) para pesquisar.")
+            base_search_delay = max(
+                0.4, min(1.5, float(self.config.global_download_interval) * 0.25)
+            )
+            jitter_pct = max(0, min(90, int(self.config.interval_jitter_percent)))
+            self._emit(
+                f"[BUSCA GLOBAL] {total_ch} canal(is)/grupo(s) para pesquisar "
+                f"(pausa anti-flood: ~{base_search_delay:.1f}s ±{jitter_pct}% entre canais)."
+            )
 
             for idx, dialog in enumerate(dialogs, start=1):
                 if cancel_event and cancel_event.is_set():
@@ -294,47 +301,72 @@ class TelegramService:
                     total_ch,
                     f"Buscando ({idx}/{total_ch}): {ch_name}",
                 )
-                try:
-                    async for message in client.iter_messages(
-                        dialog.entity,
-                        search=clean_query,
-                        filter=InputMessagesFilterDocument(),
-                        limit=limit,
-                    ):
-                        if cancel_event and cancel_event.is_set():
-                            break
-                        doc_info = self._extract_document_info(message)
-                        if not doc_info:
-                            continue
-                        filename, ext, file_size = doc_info
-                        if not filename:
-                            continue
-                        fname_norm = normalize_text(filename)
-                        if tokens and not all(tok in fname_norm for tok in tokens):
-                            continue
-                        date_local, date_iso = self._format_local_date(
-                            getattr(message, "date", None)
-                        )
-                        results.append(
-                            GlobalSearchResult(
-                                channel_id=int(dialog.id),
-                                channel_name=ch_name,
-                                message_id=int(message.id),
-                                date_local=date_local,
-                                date_iso=date_iso,
-                                filename=filename,
-                                ext=ext,
-                                file_size=file_size,
+                stop_search = False
+                for attempt in range(2):
+                    try:
+                        async for message in client.iter_messages(
+                            dialog.entity,
+                            search=clean_query,
+                            filter=InputMessagesFilterDocument(),
+                            limit=limit,
+                        ):
+                            if cancel_event and cancel_event.is_set():
+                                break
+                            doc_info = self._extract_document_info(message)
+                            if not doc_info:
+                                continue
+                            filename, ext, file_size = doc_info
+                            if not filename:
+                                continue
+                            fname_norm = normalize_text(filename)
+                            if tokens and not all(tok in fname_norm for tok in tokens):
+                                continue
+                            date_local, date_iso = self._format_local_date(
+                                getattr(message, "date", None)
                             )
+                            results.append(
+                                GlobalSearchResult(
+                                    channel_id=int(dialog.id),
+                                    channel_name=ch_name,
+                                    message_id=int(message.id),
+                                    date_local=date_local,
+                                    date_iso=date_iso,
+                                    filename=filename,
+                                    ext=ext,
+                                    file_size=file_size,
+                                )
+                            )
+                        break
+                    except errors.FloodWaitError as exc:
+                        if exc.seconds <= 30 and attempt == 0:
+                            wait_s = exc.seconds + 2
+                            self._emit(
+                                f"[BUSCA GLOBAL] FloodWait ({exc.seconds}s) em '{ch_name}' — "
+                                f"aguardando {wait_s}s e tentando novamente..."
+                            )
+                            await self._cancellable_sleep(wait_s, cancel_event)
+                            if cancel_event and cancel_event.is_set():
+                                stop_search = True
+                                break
+                            continue
+                        self._emit(
+                            f"[BUSCA GLOBAL] FloodWait prolongado ({exc.seconds}s) em '{ch_name}' — "
+                            "interrompendo busca para proteger a conta."
                         )
-                except errors.FloodWaitError as exc:
-                    self._emit(
-                        f"[BUSCA GLOBAL] FloodWait ({exc.seconds}s) em '{ch_name}' — pulando canal."
-                    )
-                except Exception as exc:
-                    self._emit(
-                        f"[BUSCA GLOBAL] Aviso ao pesquisar em '{ch_name}': {exc}"
-                    )
+                        stop_search = True
+                        break
+                    except Exception as exc:
+                        self._emit(
+                            f"[BUSCA GLOBAL] Aviso ao pesquisar em '{ch_name}': {exc}"
+                        )
+                        break
+
+                if stop_search:
+                    break
+
+                if idx < total_ch and not (cancel_event and cancel_event.is_set()):
+                    pause_s = compute_jittered_interval(base_search_delay, jitter_pct)
+                    await self._cancellable_sleep(pause_s, cancel_event)
 
             self._emit(
                 f"[BUSCA GLOBAL] Concluída! {len(results)} arquivo(s) encontrado(s)."
