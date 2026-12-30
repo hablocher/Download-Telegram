@@ -12,7 +12,7 @@ from src.telegram_service import TelegramService
 
 
 class _FakeDocument:
-    def __init__(self, filename: str, size: int = 100) -> None:
+    def __init__(self, filename: str, size: int = 4) -> None:
         self.attributes = [SimpleNamespace(file_name=filename)]
         self.size = size
 

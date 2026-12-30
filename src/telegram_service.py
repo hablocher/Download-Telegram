@@ -427,80 +427,24 @@ class TelegramService:
                     progress_cb = self._make_download_progress_cb(
                         f"[{sr_item.channel_name}] {idx_num}/{total} {safe_name_str}"
                     )
-                    download_completed = False
-                    network_attempts = 0
-                    max_network_retries = 3
-                    path: Optional[str] = None
-                    while True:
-                        if cancel_event and cancel_event.is_set():
-                            summary.cancelled = True
-                            break
-                        now_t = asyncio.get_running_loop().time()
-                        if global_cooldown_until > now_t:
-                            await self._cancellable_sleep(
-                                global_cooldown_until - now_t, cancel_event
-                            )
-                            if cancel_event and cancel_event.is_set():
-                                summary.cancelled = True
-                                break
-                        try:
-                            tmp_path = await msg_obj.download_media(
-                                file=part_p, progress_callback=progress_cb
-                            )
-                            if tmp_path and os.path.exists(tmp_path):
-                                if sr_item.file_size > 0:
-                                    actual_sz = os.path.getsize(tmp_path)
-                                    if actual_sz != sr_item.file_size:
-                                        raise ConnectionError(
-                                            f"download incompleto ({actual_sz}/{sr_item.file_size} bytes)"
-                                        )
-                                os.replace(tmp_path, target_p)
-                                path = target_p
-                            download_completed = True
-                            last_download_at = asyncio.get_running_loop().time()
-                            break
-                        except asyncio.CancelledError:
-                            summary.cancelled = True
-                            if not download_completed and os.path.exists(part_p):
-                                try:
-                                    os.remove(part_p)
-                                except OSError:
-                                    pass
-                            raise
-                        except errors.FloodWaitError as exc:
-                            reduced, prev_lim = await limiter.on_flood_wait()
-                            if reduced:
-                                self._emit(
-                                    f"[AUTO-LIMIT] Telegram reclamou (FloodWait {exc.seconds}s). "
-                                    f"Reduzindo automaticamente de {prev_lim} para 1 download por vez!"
-                                )
-                            wait_fw = exc.seconds + 5
-                            global_cooldown_until = max(
-                                global_cooldown_until,
-                                asyncio.get_running_loop().time() + wait_fw,
-                            )
-                            self._emit(
-                                f"[BUSCA GLOBAL] FloodWait: aguardando {exc.seconds}s (+5s)..."
-                            )
-                            await self._cancellable_sleep(wait_fw, cancel_event)
-                            if cancel_event and cancel_event.is_set():
-                                summary.cancelled = True
-                                break
-                        except (ConnectionError, TimeoutError, OSError) as exc:
-                            network_attempts += 1
-                            if network_attempts > max_network_retries:
-                                self._emit(
-                                    f"[{sr_item.channel_name}] [ERRO] Falha de rede após "
-                                    f"{max_network_retries} tentativa(s) em '{safe_name_str}': {exc}"
-                                )
-                                path = None
-                                break
-                            backoff = 2 ** network_attempts
-                            self._emit(
-                                f"[{sr_item.channel_name}] [REDE] Erro transitório ({exc}). "
-                                f"Tentativa {network_attempts}/{max_network_retries} em {backoff}s..."
-                            )
-                            await self._cancellable_sleep(backoff, cancel_event)
+                    cooldown_state = {"until": global_cooldown_until}
+                    path = await self._download_media_atomic(
+                        message=msg_obj,
+                        target_path=target_p,
+                        part_path=part_p,
+                        expected_size=sr_item.file_size,
+                        progress_cb=progress_cb,
+                        log_prefix=f"[{sr_item.channel_name}]",
+                        summary=summary,
+                        cancel_event=cancel_event,
+                        limiter=limiter,
+                        cooldown_state=cooldown_state,
+                    )
+                    global_cooldown_until = max(
+                        global_cooldown_until, cooldown_state["until"]
+                    )
+                    if "last_download_at" in cooldown_state:
+                        last_download_at = cooldown_state["last_download_at"]
 
                     if summary.cancelled:
                         return
@@ -724,6 +668,104 @@ class TelegramService:
                 self._emit_progress(0, 0, text)
 
         return _cb
+
+    async def _download_media_atomic(
+        self,
+        message,
+        target_path: str,
+        part_path: str,
+        expected_size: int,
+        progress_cb,
+        log_prefix: str,
+        summary: DownloadSummary,
+        cancel_event: Optional[threading.Event] = None,
+        limiter: Optional[AdaptiveConcurrencyLimiter] = None,
+        cooldown_state: Optional[dict[str, float]] = None,
+        max_network_retries: int = 3,
+    ) -> Optional[str]:
+        """Helper único de download atômico (.part + validação de tamanho + retries).
+
+        Compartilhado entre Busca Global, Round-Robin e Download Incremental.
+        """
+        download_completed = False
+        network_attempts = 0
+        while True:
+            if cancel_event and cancel_event.is_set():
+                summary.cancelled = True
+                return None
+
+            if cooldown_state is not None:
+                now_t = asyncio.get_running_loop().time()
+                cd_until = cooldown_state.get("until", 0.0)
+                if cd_until > now_t:
+                    await self._cancellable_sleep(cd_until - now_t, cancel_event)
+                    if cancel_event and cancel_event.is_set():
+                        summary.cancelled = True
+                        return None
+
+            try:
+                tmp_path = await message.download_media(
+                    file=part_path, progress_callback=progress_cb
+                )
+                if tmp_path and os.path.exists(tmp_path):
+                    if expected_size > 0:
+                        actual_sz = os.path.getsize(tmp_path)
+                        if actual_sz != expected_size:
+                            raise ConnectionError(
+                                f"download incompleto ({actual_sz}/{expected_size} bytes)"
+                            )
+                    os.replace(tmp_path, target_path)
+                    path = target_path
+                else:
+                    path = None
+                download_completed = True
+                if cooldown_state is not None:
+                    cooldown_state["last_download_at"] = asyncio.get_running_loop().time()
+                return path
+            except asyncio.CancelledError:
+                summary.cancelled = True
+                if not download_completed and os.path.exists(part_path):
+                    try:
+                        os.remove(part_path)
+                        self._emit(f"{log_prefix} [CANCELADO] Arquivo parcial removido: {part_path}")
+                    except OSError:
+                        pass
+                raise
+            except errors.FloodWaitError as exc:
+                if limiter is not None:
+                    reduced, prev_lim = await limiter.on_flood_wait()
+                    if reduced:
+                        self._emit(
+                            f"[AUTO-LIMIT] Telegram reclamou (FloodWait {exc.seconds}s). "
+                            f"Reduzindo automaticamente de {prev_lim} para 1 download por vez!"
+                        )
+                wait_fw = exc.seconds + 5
+                if cooldown_state is not None:
+                    cooldown_state["until"] = max(
+                        cooldown_state.get("until", 0.0),
+                        asyncio.get_running_loop().time() + wait_fw,
+                    )
+                self._emit(
+                    f"{log_prefix} FloodWait: aguardando {exc.seconds}s (+5s margem)..."
+                )
+                await self._cancellable_sleep(wait_fw, cancel_event)
+                if cancel_event and cancel_event.is_set():
+                    summary.cancelled = True
+                    return None
+            except (ConnectionError, TimeoutError, OSError) as exc:
+                network_attempts += 1
+                if network_attempts > max_network_retries:
+                    self._emit(
+                        f"{log_prefix} [ERRO] Falha de rede após {max_network_retries} "
+                        f"tentativa(s): {exc}"
+                    )
+                    return None
+                backoff = 2 ** network_attempts
+                self._emit(
+                    f"{log_prefix} [REDE] Erro transitório ({exc}). "
+                    f"Tentativa {network_attempts}/{max_network_retries} em {backoff}s..."
+                )
+                await self._cancellable_sleep(backoff, cancel_event)
 
     async def _download_and_process_message(
         self,
@@ -1163,85 +1205,24 @@ class TelegramService:
                     progress_cb = self._make_download_progress_cb(
                         f"[{ch_obj.name}] ID {msg_obj.id}"
                     )
-
-                    download_completed = False
-                    network_attempts = 0
-                    max_network_retries = 3
-                    path: Optional[str] = None
-
-                    while True:
-                        if cancel_event and cancel_event.is_set():
-                            summary.cancelled = True
-                            break
-                        # Respeita pausa global de FloodWait se outro download disparou
-                        now_t = asyncio.get_running_loop().time()
-                        if global_cooldown_until > now_t:
-                            await self._cancellable_sleep(
-                                global_cooldown_until - now_t, cancel_event
-                            )
-                            if cancel_event and cancel_event.is_set():
-                                summary.cancelled = True
-                                break
-                        try:
-                            tmp_path = await msg_obj.download_media(
-                                file=part_p,
-                                progress_callback=progress_cb,
-                            )
-                            if tmp_path and os.path.exists(tmp_path):
-                                os.replace(tmp_path, target_p)
-                                path = target_p
-                            else:
-                                path = None
-                            download_completed = True
-                            last_download_at = asyncio.get_running_loop().time()
-                            break
-                        except asyncio.CancelledError:
-                            summary.cancelled = True
-                            if not download_completed and os.path.exists(part_p):
-                                try:
-                                    os.remove(part_p)
-                                    self._emit(
-                                        f"[{ch_obj.name}] [CANCELADO] Arquivo parcial removido: {part_p}"
-                                    )
-                                except OSError:
-                                    pass
-                            raise
-                        except errors.FloodWaitError as exc:
-                            reduced, prev_lim = await limiter.on_flood_wait()
-                            if reduced:
-                                self._emit(
-                                    f"[AUTO-LIMIT] Telegram reclamou (FloodWait {exc.seconds}s). "
-                                    f"Reduzindo automaticamente de {prev_lim} para 1 download por vez!"
-                                )
-                            wait_fw = exc.seconds + 5
-                            global_cooldown_until = max(
-                                global_cooldown_until,
-                                asyncio.get_running_loop().time() + wait_fw,
-                            )
-                            self._emit(
-                                f"[FLOODWAIT GLOBAL] Aguardando {exc.seconds}s (+5s margem)..."
-                            )
-                            await self._cancellable_sleep(wait_fw, cancel_event)
-                            if cancel_event and cancel_event.is_set():
-                                summary.cancelled = True
-                                break
-                        except (ConnectionError, TimeoutError, OSError) as exc:
-                            network_attempts += 1
-                            if network_attempts > max_network_retries:
-                                self._emit(
-                                    f"[{ch_obj.name}] [ERRO] Falha de rede após {max_network_retries} "
-                                    f"tentativa(s) em ID {msg_obj.id}: {exc}"
-                                )
-                                summary.errors_count += 1
-                                ch_stats[ch_obj.channel_id]["err"] += 1
-                                path = None
-                                break
-                            backoff = 2 ** network_attempts
-                            self._emit(
-                                f"[{ch_obj.name}] [REDE] Erro transitório ({exc}). "
-                                f"Tentativa {network_attempts}/{max_network_retries} em {backoff}s..."
-                            )
-                            await self._cancellable_sleep(backoff, cancel_event)
+                    cooldown_state = {"until": global_cooldown_until}
+                    path = await self._download_media_atomic(
+                        message=msg_obj,
+                        target_path=target_p,
+                        part_path=part_p,
+                        expected_size=file_sz,
+                        progress_cb=progress_cb,
+                        log_prefix=f"[{ch_obj.name}]",
+                        summary=summary,
+                        cancel_event=cancel_event,
+                        limiter=limiter,
+                        cooldown_state=cooldown_state,
+                    )
+                    global_cooldown_until = max(
+                        global_cooldown_until, cooldown_state["until"]
+                    )
+                    if "last_download_at" in cooldown_state:
+                        last_download_at = cooldown_state["last_download_at"]
 
                     if summary.cancelled:
                         return

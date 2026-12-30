@@ -68,7 +68,7 @@ def test_round_robin_runs_concurrently_and_drops_to_one_on_flood_wait(
                     raise errors.FloodWaitError(request=None, capture=0)
                 os.makedirs(os.path.dirname(file), exist_ok=True)
                 with open(file, "wb") as fh:
-                    fh.write(b"ok")
+                    fh.write(b"x" * 50)
                 return file
             finally:
                 in_flight -= 1
